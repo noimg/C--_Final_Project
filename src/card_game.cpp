@@ -52,14 +52,14 @@ bool BlackjackGame::dealOne(std::vector<Card>& hand) { Card c; if (!deck_.draw(c
 void BlackjackGame::newRound() {
     player_.clear(); dealer_.clear();
     if (deck_.remaining() < 15) deck_ = Deck();
-    finished_ = false; status_ = "Your turn — hit or stand.";
+    finished_ = false; status_ = "Your turn - hit or stand.";
     dealOne(player_); dealOne(dealer_); dealOne(player_); dealOne(dealer_);
-    if (handValue(player_) == 21) { finished_ = true; status_ = handValue(dealer_) == 21 ? "Push — both have 21." : "Blackjack! You win."; }
+    if (handValue(player_) == 21) { finished_ = true; status_ = handValue(dealer_) == 21 ? "Push - both have 21." : "Blackjack! You win."; }
 }
 bool BlackjackGame::hit() {
     if (!canHit()) return false;
     if (!dealOne(player_)) return false;
-    if (handValue(player_) > 21) { finished_ = true; status_ = "Bust — dealer wins."; }
+    if (handValue(player_) > 21) { finished_ = true; status_ = "Bust - dealer wins."; }
     else if (handValue(player_) == 21) resolve();
     return true;
 }
@@ -68,9 +68,9 @@ void BlackjackGame::resolve() {
     while (handValue(dealer_) < 17) if (!dealOne(dealer_)) break;
     finished_ = true;
     int p = handValue(player_), d = handValue(dealer_);
-    if (p > 21) status_ = "Bust — dealer wins.";
+    if (p > 21) status_ = "Bust - dealer wins.";
     else if (d > 21 || p > d) status_ = "You win!";
-    else if (p == d) status_ = "Push — it's a tie.";
+    else if (p == d) status_ = "Push - it's a tie.";
     else status_ = "Dealer wins.";
 }
 bool BlackjackGame::save(const std::string& path) const {

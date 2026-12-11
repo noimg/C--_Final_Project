@@ -55,7 +55,15 @@ static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         paintCards(dc,game->dealerCards(),38,124);
         drawText(dc,L"YOU     score  "+widen(game->playerScore()),38,235,17,RGB(226,235,222));
         paintCards(dc,game->playerCards(),38,266);
-        drawText(dc,widen(game->status()),38,330,16,RGB(255,226,137));
+        const std::wstring status=widen(game->status());
+        // Keep the outcome clear of the player's cards and the bottom controls.
+        if (!status.empty()) {
+            HFONT f=CreateFontW(30,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+            HFONT old=(HFONT)SelectObject(dc,f); SetTextColor(dc,RGB(255,226,137)); SetBkMode(dc,TRANSPARENT);
+            RECT outcome={330,150,620,270};
+            DrawTextW(dc,status.c_str(),-1,&outcome,DT_CENTER|DT_VCENTER|DT_WORDBREAK);
+            SelectObject(dc,old); DeleteObject(f);
+        }
         EndPaint(hwnd,&ps); return 0;
     }
     case WM_DESTROY: PostQuitMessage(0); return 0;
