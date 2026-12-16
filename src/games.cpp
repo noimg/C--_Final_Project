@@ -1,0 +1,185 @@
+#include "table.h"
+#include <algorithm>
+namespace cards {
+int points(const Hand& hand) {
+    int sum=0;
+    bool ace=false;
+    for(Card c:hand) {
+        sum+=std::min(c.rank(),10);
+        ace=ace || c.rank()==1;
+    }
+    return sum+(ace && sum<=11 ? 10 : 0);
+}
+static Text score(const Hand& h) { return to_wstring(points(h))+L" 点"; }
+
+class Blackjack : public Game {
+    void finish() {
+        events.push_back(L"庄家亮出 "+cpu[1].name());
+        while(points(player)<=21 && points(cpu)<17) {
+            cpu.push_back(deck.draw());
+            events.push_back(L"庄家补牌 "+cpu.back().name());
+        }
+        if(points(player)>21) events.push_back(L"你爆牌了");
+        if(points(cpu)>21) events.push_back(L"庄家爆牌了");
+        compare(points(player)>21 ? 0 : points(player),points(cpu)>21 ? 0 : points(cpu));
+    }
+public:
+    explicit Blackjack(uint32_t seed) : Game(seed) {
+        for(int i=0;i<2;++i) {
+            player.push_back(deck.draw());
+            cpu.push_back(deck.draw());
+        }
+        events.push_back(L"双方各发两张牌");
+        events.push_back(L"庄家明牌 "+cpu[0].name());
+        events.push_back(L"你的起手牌 "+player[0].name()+L"  "+player[1].name());
+        if(points(player)==21 || points(cpu)==21) {
+            events.push_back(L"起手 21 点，直接结算");
+            events.push_back(L"庄家亮出 "+cpu[1].name());
+            compare(points(player),points(cpu));
+        }
+    }
+    bool act(int code) override {
+        if(outcome!=Playing) return false;
+        if(code==Hit) {
+            player.push_back(deck.draw());
+            events.push_back(L"你要了 "+player.back().name()+L"  ·  "+score(player));
+            if(points(player)<21) return true;
+        } else if(code==Stand) events.push_back(L"你在 "+score(player)+L"停牌");
+        else return false;
+        finish();
+        return true;
+    }
+    View view() const override {
+        bool open=outcome==Playing;
+        View v=hands(open,true);
+        v.opponent=L"庄家";
+        v.topScore=open ? to_wstring(points({cpu.front()}))+L" + ?" : score(cpu);
+        v.bottomScore=score(player);
+        v.banner=L"B L A C K J A C K";
+        v.hint=L"庄家在 17 点及以上停牌";
+        v.stock=L"余牌  "+to_wstring(deck.size());
+        v.status=open ? L"轮到你了" : L"你 "+score(player)+L"   ·   庄家 "+score(cpu);
+        if(open) v.buttons={{Hit,L"要牌"},{Stand,L"停牌"}};
+        return v;
+    }
+};
+
+bool beats(Card reply,Card lead,int trump) {
+    return reply.suit()==lead.suit() ? reply.high()>lead.high() : reply.suit()==trump;
+}
+static bool legal(const Hand& hand,Card c,int suit) {
+    if(c.suit()==suit) return true;
+    for(Card h:hand) if(h.suit()==suit) return false;
+    return true;
+}
+static int take(Hand& h,size_t index) {
+    int id=h[index].id();
+    h.erase(h.begin()+index);
+    return id;
+}
+class Trump : public Game {
+    Card marker;
+    int mine=0, theirs=0, round=1;
+    int myCard=-1, otherCard=-1;
+    bool iLead=true;
+    // Lowest winning reply, otherwise save high cards and trumps.
+    int cost(Card c) const {
+        int value=c.high()+(c.suit()==marker.suit()?20:0);
+        if(myCard>=0 && beats(c,Card(myCard),marker.suit())) value-=50;
+        return value;
+    }
+    void playCpu() {
+        size_t best=cpu.size();
+        for(size_t i=0;i<cpu.size();++i) {
+            if(myCard>=0 && !legal(cpu,cpu[i],Card(myCard).suit())) continue;
+            if(best==cpu.size() || cost(cpu[i])<cost(cpu[best])) best=i;
+        }
+        otherCard=take(cpu,best);
+        events.push_back((myCard<0 ? L"电脑先出 " : L"电脑跟出 ")+Card(otherCard).name());
+    }
+    bool allowed(Card c) const {
+        return myCard<0 && (otherCard<0 || legal(player,c,Card(otherCard).suit()));
+    }
+public:
+    explicit Trump(uint32_t seed) : Game(seed),marker(deck.draw()) {
+        for(int i=0;i<8;++i) {
+            player.push_back(deck.draw());
+            cpu.push_back(deck.draw());
+        }
+        std::sort(player.begin(),player.end(),[](Card a,Card b) {
+            return a.suit()==b.suit()? a.high()<b.high() : a.suit()<b.suit();
+        });
+        events.push_back(L"翻开 "+marker.name()+L"，此花色为王牌");
+        events.push_back(L"双方各发八张牌");
+        events.push_back(L"第一轮由你先出");
+    }
+    bool act(int code) override {
+        if(outcome!=Playing) return false;
+        if(myCard>=0) {
+            if(code!=Next) return false;
+            myCard=otherCard=-1;
+            ++round;
+            if(!iLead) playCpu();
+            return true;
+        }
+        size_t i=0;
+        while(i<player.size() && player[i].id()!=code) ++i;
+        if(i==player.size() || !allowed(player[i])) return false;
+        myCard=take(player,i);
+        events.push_back((iLead ? L"你先出 " : L"你跟出 ")+Card(myCard).name());
+        if(iLead) playCpu();
+        Card a(myCard), b(otherCard);
+        iLead=iLead ? !beats(b,a,marker.suit()) : beats(a,b,marker.suit());
+        int bonus=round==8?2:1;
+        (iLead?mine:theirs)+=bonus;
+        events.push_back(L"第 "+to_wstring(round)+(iLead?L" 轮你得 ":L" 轮电脑得 ")+to_wstring(bonus)+L" 分");
+        if(round==8) compare(mine,theirs);
+        return true;
+    }
+    View view() const override {
+        View v=hands(true,false);
+        v.opponent=L"电脑";
+        v.topScore=to_wstring(theirs)+L" 分";
+        v.bottomScore=to_wstring(mine)+L" 分";
+        v.trump=marker.id();
+        v.stock=L"指示牌";
+        v.left=myCard;
+        v.right=otherCard;
+        v.banner=L"第 "+to_wstring(round)+L" / 8 轮";
+        v.hint=round==8 ? L"决胜轮计 2 分" : L"每轮 1 分，末轮 2 分";
+        if(myCard>=0) {
+            v.status=iLead ? L"你赢下这一轮" : L"电脑赢下这一轮";
+            if(outcome==Playing) v.buttons={{Next,L"下一轮"}};
+        } else {
+            for(Card c:player) v.canPlay.push_back(allowed(c));
+            v.status=iLead ? L"你先出，点击一张手牌" : L"请跟花色，缺门可任出";
+        }
+        return v;
+    }
+};
+
+template<class T>
+static std::unique_ptr<Game> create(uint32_t seed) {
+    return std::unique_ptr<Game>(new T(seed));
+}
+const std::vector<Rules>& catalog() {
+    static const std::vector<Rules> list={
+        {"blackjack",L"21 点",L"BLACKJACK",{
+          L"目标是比庄家更接近 21 点，超过 21 点即输。",
+          L"J、Q、K 各算 10 点。A 自动按 1 或 11 点计算。",
+          L"任一方起手 21 点立即结算，双方都是则平局。",
+          L"点击「要牌」再拿一张，达到 21 点自动停牌。",
+          L"停牌后庄家补至至少 17 点，未爆牌且同点则平局。"
+        },create<Blackjack>},
+        {"trump",L"王牌争夺",L"TRUMP",{
+          L"双方各持八张牌，左侧明牌的花色为王牌。",
+          L"首轮你先出，之后由上轮赢家先出。点击手牌出牌。",
+          L"有同花色必须跟，缺门可任出。暗色手牌不可出。",
+          L"王牌胜非王牌，同花比大小（A 最大，2 最小）。",
+          L"异花且都非王牌时先出者赢。每轮 1 分，末轮 2 分。",
+          L"八轮后总分高者获胜。桌面左边是你，右边是电脑。"
+        },create<Trump>}
+    };
+    return list;
+}
+}
