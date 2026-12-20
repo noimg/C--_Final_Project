@@ -1,6 +1,6 @@
 # 测试记录
 
-2026-12-20，Windows x64，MinGW-w64 g++ 16.1.0，C++11。项目根目录执行 test.bat、visual-test.bat 和 tarot-preview.bat。三份脚本均返回 0；前两份包含 16 项检查并通过（模型 15 项 + 界面 1 项），tarot-preview 另行生成牌面预览并核对 22 张牌的元数据和边界。用例 10 在第二个进程中执行，因此输出顺序在 11 之后。
+2026-12-20，Windows x64，MinGW-w64 g++ 15.2.0，C++11。在项目根目录执行 `.\test.bat`，返回码为 0。模型 15 项和界面 1 项检查均通过。脚本还会生成塔罗牌面预览并检查牌组大小、星星牌的元数据和编号边界。用例 10 在第二个进程中执行。
 
 |编号|起始状态|输入|预期结果|实际结果|结论|
 |---|---|---|---|---|---|
@@ -23,4 +23,4 @@
 
 规则和存档的测试源码在 tests/check.cpp。界面测试 tests/visual.cpp 直接调用正式绘图和命中判断并启动隐藏的 Win32 窗口，未用真人鼠标逐项走查。build 目录包含可复核的图像和示例存档。运行脚本前请关闭同名测试进程。
 
-塔罗牌面预览由 tests/tarot.cpp 调用正式的 `Paint::drawCard(CardVisual, CardPose)` 生成，并用断言核对 `TarotCard::majorPack()` 共 22 张、第 17 号“星星”的中英文名、关键词、类别和越界拒绝。运行 `tarot-preview.bat` 输出 `tarot-preview.png`（22 张大阿卡纳 + 1 张牌背）与 `tarot-star.png`（单卡）。
+塔罗牌面预览由 tests/tarot.cpp 调用正式的 `Paint::drawCard(CardVisual, CardPose)` 生成，并用断言核对 `TarotCard::majorPack()` 共 22 张、第 17 号“星星”的中英文名、关键词、类别和越界拒绝。运行 `.\test.bat` 在 `build` 下 输出 `tarot-preview.png`（22 张大阿卡纳 + 1 张牌背）与 `tarot-star.png`（单卡）。
