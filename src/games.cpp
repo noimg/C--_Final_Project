@@ -160,10 +160,13 @@ public:
 
 class TarotGame : public Game {
     Deck<TarotCard> deck;
+    std::mt19937 orientation;
     int card_=-1;
+    bool reversed_=false;
     bool revealed_=false;
 public:
-    explicit TarotGame(uint32_t seed) : deck(TarotCard::majorPack(),seed) {
+    explicit TarotGame(uint32_t seed)
+        : deck(TarotCard::majorPack(),seed),orientation(seed^0x9e3779b9u) {
         events.push_back(L"22 张大阿卡纳已洗好");
     }
     bool act(int code) override {
@@ -172,6 +175,7 @@ public:
             if(card_>=0) return false;
             TarotCard c=deck.draw();
             card_=c.number();
+            reversed_=(orientation()&1u)!=0;
             events.push_back(L"抽出一张牌，背面朝上");
             return true;
         }
@@ -180,14 +184,15 @@ public:
             revealed_=true;
             outcome=Completed;
             TarotCard c(card_);
-            events.push_back(L"翻开 "+c.name()+L" · "+c.motto());
+            events.push_back(L"翻开 "+c.name()+(reversed_?L"（逆位）":L"（正位）")+
+                             L" · "+(reversed_?c.reversedMotto():c.motto()));
             return true;
         }
         return false;
     }
     View view() const override {
         View v;
-        v.tarot.push_back({card_,revealed_,false});
+        v.tarot.push_back({card_,revealed_,revealed_&&reversed_});
         v.banner=L"单张指引";
         v.stock=L"大阿卡纳  ·  22 张";
         if(card_<0) {
@@ -199,8 +204,9 @@ public:
             v.hint=L"翻开它，看看此刻的回应。";
             v.buttons={{TarotReveal,L"翻开"}};
         } else {
-            v.status=L"已翻开";
-            v.hint=L"把它当作一面镜子，留意第一个念头。";
+            v.status=reversed_?L"已翻开 · 逆位":L"已翻开 · 正位";
+            v.hint=reversed_?L"逆位提醒：先看见阻碍，再决定如何调整。":
+                             L"把它当作一面镜子，留意第一个念头。";
         }
         return v;
     }

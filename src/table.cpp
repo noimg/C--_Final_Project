@@ -16,30 +16,33 @@ std::vector<PokerCard> PokerCard::standardPack() {
     return pack;
 }
 namespace {
-struct MajorInfo { const wchar_t* name; const wchar_t* english; const wchar_t* motto; };
+struct MajorInfo {
+    const wchar_t* name; const wchar_t* english;
+    const wchar_t* motto; const wchar_t* reversedMotto;
+};
 const MajorInfo majorInfo[] = {
-    {L"愚者",L"THE FOOL",L"启程 · 信任 · 自由"},
-    {L"魔术师",L"THE MAGICIAN",L"意志 · 创造 · 行动"},
-    {L"女祭司",L"THE HIGH PRIESTESS",L"直觉 · 静默 · 秘密"},
-    {L"皇后",L"THE EMPRESS",L"丰饶 · 滋养 · 美"},
-    {L"皇帝",L"THE EMPEROR",L"秩序 · 权威 · 稳固"},
-    {L"教皇",L"THE HIEROPHANT",L"传统 · 指引 · 信念"},
-    {L"恋人",L"THE LOVERS",L"爱 · 结合 · 选择"},
-    {L"战车",L"THE CHARIOT",L"前进 · 掌控 · 胜利"},
-    {L"力量",L"STRENGTH",L"勇气 · 温柔 · 自制"},
-    {L"隐者",L"THE HERMIT",L"内省 · 独行 · 智慧"},
-    {L"命运之轮",L"WHEEL OF FORTUNE",L"流转 · 机缘 · 循环"},
-    {L"正义",L"JUSTICE",L"公平 · 因果 · 权衡"},
-    {L"倒吊人",L"THE HANGED MAN",L"悬停 · 换位 · 顿悟"},
-    {L"死神",L"DEATH",L"终结 · 蜕变 · 新生"},
-    {L"节制",L"TEMPERANCE",L"平衡 · 调和 · 耐心"},
-    {L"恶魔",L"THE DEVIL",L"欲望 · 束缚 · 诱惑"},
-    {L"高塔",L"THE TOWER",L"崩塌 · 突变 · 解放"},
-    {L"星星",L"THE STAR",L"希望 · 灵感 · 指引"},
-    {L"月亮",L"THE MOON",L"潜意识 · 迷雾 · 梦境"},
-    {L"太阳",L"THE SUN",L"喜悦 · 活力 · 真理"},
-    {L"审判",L"JUDGEMENT",L"召唤 · 重生 · 领悟"},
-    {L"世界",L"THE WORLD",L"完成 · 圆满 · 融通"}
+    {L"愚者",L"THE FOOL",L"启程 · 信任 · 自由",L"迟疑 · 鲁莽 · 退缩"},
+    {L"魔术师",L"THE MAGICIAN",L"意志 · 创造 · 行动",L"分散 · 空谈 · 操控"},
+    {L"女祭司",L"THE HIGH PRIESTESS",L"直觉 · 静默 · 秘密",L"蒙蔽 · 焦躁 · 隐瞒"},
+    {L"皇后",L"THE EMPRESS",L"丰饶 · 滋养 · 美",L"枯竭 · 忽视 · 失衡"},
+    {L"皇帝",L"THE EMPEROR",L"秩序 · 权威 · 稳固",L"僵化 · 专断 · 失序"},
+    {L"教皇",L"THE HIEROPHANT",L"传统 · 指引 · 信念",L"叛逆 · 教条 · 失据"},
+    {L"恋人",L"THE LOVERS",L"爱 · 结合 · 选择",L"失和 · 犹豫 · 错位"},
+    {L"战车",L"THE CHARIOT",L"前进 · 掌控 · 胜利",L"停滞 · 失控 · 迷途"},
+    {L"力量",L"STRENGTH",L"勇气 · 温柔 · 自制",L"怯懦 · 怀疑 · 内耗"},
+    {L"隐者",L"THE HERMIT",L"内省 · 独行 · 智慧",L"孤立 · 封闭 · 逃避"},
+    {L"命运之轮",L"WHEEL OF FORTUNE",L"流转 · 机缘 · 循环",L"停滞 · 抗拒 · 循环"},
+    {L"正义",L"JUSTICE",L"公平 · 因果 · 权衡",L"偏颇 · 失衡 · 推诿"},
+    {L"倒吊人",L"THE HANGED MAN",L"悬停 · 换位 · 顿悟",L"拖延 · 逃避 · 执迷"},
+    {L"死神",L"DEATH",L"终结 · 蜕变 · 新生",L"抗拒 · 停滞 · 眷恋"},
+    {L"节制",L"TEMPERANCE",L"平衡 · 调和 · 耐心",L"过度 · 失衡 · 急躁"},
+    {L"恶魔",L"THE DEVIL",L"欲望 · 束缚 · 诱惑",L"松绑 · 沉溺 · 阴影"},
+    {L"高塔",L"THE TOWER",L"崩塌 · 突变 · 解放",L"逃避 · 延迟 · 恐惧"},
+    {L"星星",L"THE STAR",L"希望 · 灵感 · 指引",L"失望 · 迷茫 · 内耗"},
+    {L"月亮",L"THE MOON",L"潜意识 · 迷雾 · 梦境",L"迷雾 · 焦虑 · 幻象"},
+    {L"太阳",L"THE SUN",L"喜悦 · 活力 · 真理",L"疲惫 · 骄傲 · 失落"},
+    {L"审判",L"JUDGEMENT",L"召唤 · 重生 · 领悟",L"迟疑 · 自责 · 逃避"},
+    {L"世界",L"THE WORLD",L"完成 · 圆满 · 融通",L"未竟 · 拖延 · 循环"}
 };
 }
 TarotCard::TarotCard(int number)
@@ -49,6 +52,7 @@ TarotCard::TarotCard(int number)
 Text TarotCard::name() const { return majorInfo[number_].name; }
 Text TarotCard::english() const { return majorInfo[number_].english; }
 Text TarotCard::motto() const { return majorInfo[number_].motto; }
+Text TarotCard::reversedMotto() const { return majorInfo[number_].reversedMotto; }
 std::vector<TarotCard> TarotCard::majorPack() {
     std::vector<TarotCard> pack;
     pack.reserve(22);

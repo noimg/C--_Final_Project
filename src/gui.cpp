@@ -395,8 +395,8 @@ public:
             rect({692,288,78,30},0x2ef0cc80,15,0x80f0cc80,1.1f);
             label(731,303,t.reversed?L"逆位":L"正位",14,gold,true);
             line(692,342,1108,342,border);
-            left(692,374,L"此刻的关键词",14,dim);
-            left(692,416,c.motto(),27,paper,true);
+            left(692,374,t.reversed?L"逆位关键词":L"正位关键词",14,dim);
+            left(692,416,t.reversed?c.reversedMotto():c.motto(),27,paper,true);
             left(692,472,v.hint,16,0xffbfd8d0);
             button({692,568,240,56},Deal,L"再抽一张",true,L"\uE72C",20,14);
         }
@@ -544,7 +544,7 @@ class MenuScene : public Stage {
                 label(px+pw/2,py+181,c.english(),13,gold,true,serif);
                 rect({px+pw/2-38,py+210,76,30},0x2ef0cc80,15,0x80f0cc80,1.1f);
                 label(px+pw/2,py+225,tp.reversed?L"逆位":L"正位",14,gold,true);
-                label(px+pw/2,py+285,c.motto(),18,0xffbfd8d0);
+                label(px+pw/2,py+285,tp.reversed?c.reversedMotto():c.motto(),18,0xffbfd8d0);
             }
             line(px+28,py+360,px+pw-28,py+360,border);
             label(px+pw/2,py+383,L"解读型牌阵不统计胜平负",13,dim);

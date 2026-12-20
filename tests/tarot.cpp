@@ -51,6 +51,7 @@ int main() {
     assert(pack.size()==22);
     assert(pack[17].typeKey()=="tarot" && pack[17].name()==L"星星");
     assert(pack[17].english()==L"THE STAR" && pack[17].motto()==L"希望 · 灵感 · 指引");
+    assert(pack[17].reversedMotto()==L"失望 · 迷茫 · 内耗");
     assert(pack[17].arcana()==TarotArcana::Major && pack[17].suit()==TarotSuit::None);
     bool rejected=false;
     try { TarotCard invalid(22); } catch(const std::out_of_range&) { rejected=true; }

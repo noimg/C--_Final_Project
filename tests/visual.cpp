@@ -140,7 +140,7 @@ int main() {
         click(t,TarotReveal);
         assert(t.work.active().game().result()==Completed);
         View tv=t.work.active().game().view();
-        assert(tv.tarot.size()==1 && tv.tarot[0].card>=0 && tv.tarot[0].faceUp && !tv.tarot[0].reversed);
+        assert(tv.tarot.size()==1 && tv.tarot[0].card>=0 && tv.tarot[0].faceUp);
         render(t,L"tarot-revealed.png");
         t.page=Page::History;
         t.historyGame=2;

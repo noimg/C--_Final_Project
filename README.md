@@ -38,7 +38,7 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 
 ## 塔罗指引 · 单张指引
 
-22 张大阿卡纳与一张牌背全部由 GDI+ 程序化绘制，已经作为第三款游戏接入目录和牌桌。选择「开始游戏 → 塔罗指引」后：点击「抽取一张」发出背面牌，点击「翻开」查看牌名、英文名、正位与关键词，点击「再抽一张」重新洗牌；尚未翻开时点「重新抽取」会先确认。首版只展示单张正位，不计胜负。
+22 张大阿卡纳与一张牌背全部由 GDI+ 程序化绘制，已经作为第三款游戏接入目录和牌桌。选择「开始游戏 → 塔罗指引」后：点击「抽取一张」发出背面牌，点击「翻开」查看牌名、英文名、正位或逆位及关键词，点击「再抽一张」重新洗牌；尚未翻开时点「重新抽取」会先确认。抽牌时正逆位由独立的种子随机流决定：逆位会把整张牌面旋转 180°，并显示该牌的逆位关键词。首版只支持单张牌阵，不计胜负。
 
 ![塔罗指引牌桌](docs/tarot-guidance.png)
 
@@ -74,7 +74,7 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 | `Card`、`PokerCard`、`TarotCard`、`Deck<CardT>` | src/table.h、table.cpp | `Card` 是抽象卡牌接口，定义虚析构、`typeKey` 和 `name`。`PokerCard` 负责标准 52 张牌的编号、花色、点数、比大小点数和显示名；`TarotCard` 负责 0–21 号大阿卡纳的中英文名、关键词与边界校验，并提供 `majorPack()`。`Deck` 是通用类模板，按值保存传入的牌表、用种子洗牌、抽牌移除末项，空堆抛出异常。 |
 | Game、PokerGame | src/table.h | Game 保存日志及结果，提供虚析构、act 和 view。PokerGame 是标准扑克玩法的中间基类，持有 Deck<PokerCard> 与双方 PokerHand，并提供 hands 辅助函数。 |
 | Blackjack、Trump | src/games.cpp | 都派生自 PokerGame，构造时完成发牌，处理合法动作、电脑策略、结算和公开视图。两者共用 PokerGame 的牌堆、手牌与胜负记录逻辑。 |
-| TarotGame | src/games.cpp | 派生自 Game，用 Deck<TarotCard> 洗 22 张大阿卡纳；处理 TarotDraw、TarotReveal 的抽取→翻开状态转换，翻开后结果记为 Completed，不计入胜平负统计。 |
+| TarotGame | src/games.cpp | 派生自 Game，用 Deck<TarotCard> 洗 22 张大阿卡纳，并用 seed 派生的独立随机流决定正逆位；处理 TarotDraw、TarotReveal 的抽取→翻开状态转换，翻开后结果记为 Completed，不计入胜平负统计。 |
 | Rules、catalog | src/games.cpp | 静态规则目录在首次调用时创建，保存玩法标识、名称、英文名、一句话简介、徽记、规则说明和构造函数指针。 |
 | Session | src/table.cpp | 通过 unique_ptr 独占 Game。重新发牌时销毁旧局，保留累计战绩。只记录成功操作。 |
 | Workshop | src/table.cpp | 按值拥有各玩法的 Session。管理选桌和整个存档，随应用退出销毁。 |

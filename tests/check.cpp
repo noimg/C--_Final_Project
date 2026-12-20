@@ -112,16 +112,27 @@ int main(int argc,char** argv) {
     tok=tok && tarot.act(TarotDraw);
     View drawn=tarot.game().view();
     tok=tok && drawn.tarot.size()==1 && drawn.tarot[0].card>=0 && !drawn.tarot[0].faceUp &&
-             drawn.buttons.size()==1 && drawn.buttons[0].code==TarotReveal;
+             !drawn.tarot[0].reversed && drawn.buttons.size()==1 && drawn.buttons[0].code==TarotReveal;
     tok=tok && unchanged(tarot,TarotDraw) && unchanged(tarot,Stand);
     tok=tok && tarot.act(TarotReveal) && tarot.game().result()==Completed;
     tok=tok && tarot.game().view().tarot[0].faceUp && tarot.game().view().tarot[0].card==drawn.tarot[0].card;
+    bool shownReversed=tarot.game().view().tarot[0].reversed;
     tok=tok && unchanged(tarot,TarotReveal) && unchanged(tarot,TarotDraw) && unchanged(tarot,Next) &&
              tarot.stats().total()==0;
     std::string encoded=tarot.encode();
     Session saved(2,999);
     tok=tok && saved.restore(encoded) && saved.encode()==encoded && saved.game().result()==Completed &&
-             saved.stats().total()==0;
+             saved.stats().total()==0 && saved.game().view().tarot[0].reversed==shownReversed;
+    int upright=0,reversed=0;
+    for(int seed=0;seed<64;++seed) {
+        Session g(2,seed);
+        if(!g.act(TarotDraw) || !g.act(TarotReveal)) return 1;
+        bool rev=g.game().view().tarot[0].reversed;
+        (rev?reversed:upright)++;
+        Session h(2,999);
+        if(!h.restore(g.encode()) || h.game().view().tarot[0].reversed!=rev) return 1;
+    }
+    tok=tok && upright>0 && reversed>0;
     check(tok,"13 Single-card guidance: draw, reveal, reject and restore");
 
     const std::string legacy=

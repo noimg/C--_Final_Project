@@ -54,6 +54,7 @@ public:
     Text name() const override;
     Text english() const;
     Text motto() const;
+    Text reversedMotto() const;
     static std::vector<TarotCard> majorPack();
 };
 
