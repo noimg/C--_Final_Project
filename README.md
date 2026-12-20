@@ -78,7 +78,7 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 | Rules、catalog | src/games.cpp | 静态规则目录在首次调用时创建，保存玩法标识、名称、英文名、一句话简介、徽记、规则说明和构造函数指针。 |
 | Session | src/table.cpp | 通过 unique_ptr 独占 Game。重新发牌时销毁旧局，保留累计战绩。只记录成功操作。 |
 | Workshop | src/table.cpp | 按值拥有各玩法的 Session。管理选桌和整个存档，随应用退出销毁。 |
-| App、Stage、Scene、TarotScene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态。Stage 提供命中区域、按钮、共用顶栏和弹窗；MenuScene 绘制主界面、共用游戏选择页与分游戏历史页，Scene 绘制扑克牌桌，TarotScene 绘制单张指引牌桌。每次重绘临时创建场景，Paint 封装文字、扑克牌与塔罗牌面绘制；`tarotCard()` 负责摆位、逆位和遮罩，`tarotFace()`、`tarotBack()` 和内嵌徽记负责 22 张大阿卡纳与牌背。 |
+| App、Stage、Scene、TarotScene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态。Stage 提供命中区域、按钮、共用顶栏和弹窗；MenuScene 绘制主界面、共用游戏选择页与分游戏历史页，Scene 绘制扑克牌桌，TarotScene 绘制单张指引牌桌。每次重绘临时创建场景，Paint 封装文字与牌面绘制。UI 层的 `CardVisual`（牌种、编号、正反、逆位）和 `CardPose`（中心、缩放、热区/遮罩）交给唯一入口 `drawCard()`，由它统一处理阴影、正逆位旋转和遮罩，再按 `CardKind` 分派到 `pokerFace()`、`pokerBack()`、`tarotFace()`、`tarotBack()`；`Card`、`PokerCard`、`TarotCard` 业务类不依赖 GDI+。 |
 
 ## 扩展新玩法
 

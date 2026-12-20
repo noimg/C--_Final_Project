@@ -27,11 +27,13 @@ public:
             float cx=baseX+(col+(row==3?.5f:0.f))*gapX;
             float top=baseY+row*rowH,cy=top+430*scale/2.f;
             if(i<pack.size()) {
-                tarotCard(pack[i],cx,cy,scale);
+                drawCard(CardVisual{CardKind::Tarot,pack[i].number(),true,false},
+                         CardPose{cx,cy,scale});
                 label(cx,top+264,to_wstring(i)+L"  "+pack[i].name(),14,paper,true);
                 label(cx,top+283,pack[i].english(),9.2f,dim,false,serif);
             } else {
-                tarotCard(pack[0],cx,cy,scale,false);
+                drawCard(CardVisual{CardKind::Tarot,pack[0].number(),false,false},
+                         CardPose{cx,cy,scale});
                 label(cx,top+264,L"牌背  ·  CARD BACK",14,gold,true);
             }
         }
@@ -42,7 +44,8 @@ public:
         g.FillRectangle(&bg,0,0,w,h);
         ring(w/2.f,h/2.f,238,0x24c7a65e,1.f);
         ring(w/2.f,h/2.f,252,0x14c7a65e,1.f);
-        tarotCard(TarotCard(17),w/2.f,h/2.f,1.82f);
+        drawCard(CardVisual{CardKind::Tarot,17,true,false},
+                 CardPose{w/2.f,h/2.f,1.82f});
     }
 };
 

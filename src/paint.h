@@ -19,6 +19,21 @@ struct Box {
     float x,y,w,h;
     bool hit(float px,float py) const { return px>=x && py>=y && px<x+w && py<y+h; }
 };
+enum class CardKind { Poker, Tarot };
+struct CardVisual {
+    CardKind kind;
+    int id;
+    bool faceUp;
+    bool reversed;
+    CardVisual(CardKind kind_=CardKind::Poker,int id_=-1,bool faceUp_=true,bool reversed_=false)
+        : kind(kind_),id(id_),faceUp(faceUp_),reversed(reversed_) {}
+};
+struct CardPose {
+    float cx,cy,scale;
+    bool hot,muted;
+    CardPose(float cx_=0,float cy_=0,float scale_=1,bool hot_=false,bool muted_=false)
+        : cx(cx_),cy(cy_),scale(scale_),hot(hot_),muted(muted_) {}
+};
 
 class Paint {
 protected:
@@ -112,7 +127,7 @@ protected:
     void glyph(float x,float y,const Text& s,float size,Ink c) {
         label(x,y,s,size,c,false,icon);
     }
-    void back() {
+    void pokerBack() {
         rect({3,3,100,142},0xff163354,7);
         GraphicsState state=g.Save();
         g.SetClip(RectF(9,9,88,130));
@@ -133,7 +148,7 @@ protected:
         circle(53,74,20,0xff163354,gold);
         label(53,72,L"♠",32,gold,false,symbol);
     }
-    void face(PokerCard c) {
+    void pokerFace(PokerCard c) {
         Ink ink=c.suit()==1 || c.suit()==2 ? red:black;
         Text s=c.name().substr(0,1),r=c.name().substr(1);
         for(int i=0;i<2;i++) {
@@ -477,32 +492,37 @@ protected:
         label(125,367,c.english(),enSize,0xff8b6a32,false,serif);
         label(125,393,c.motto(),10.2f,0xff56736b);
     }
-    void tarotCard(const TarotCard& c,float cx,float cy,float scale=1,bool faceUp=true,
-                   bool reversed=false,bool hot=false,bool muted=false) {
+    // The only card entry point. (cx,cy) is the card box centre; the local origin
+    // is the box's top-left corner. Poker is 106x148, tarot 250x430.
+    void drawCard(const CardVisual& visual,const CardPose& pose) {
         GraphicsState state=g.Save();
-        g.TranslateTransform(cx,cy);
-        g.ScaleTransform(scale,scale);
-        g.TranslateTransform(-125,-215);
-        for(float a:{2.f,5.f,8.f}) rect({1.5f-a,1.5f-a,247+a*2,427+a*2},0x2002060a,18+a);
-        if(faceUp && reversed) {
-            g.TranslateTransform(125,215);
-            g.RotateTransform(180);
+        g.TranslateTransform(pose.cx,pose.cy);
+        g.ScaleTransform(pose.scale,pose.scale);
+        if(visual.kind==CardKind::Poker) {
+            g.TranslateTransform(-53,-74);
+            for(float a:{1.f,3.f,5.f}) rect({-a,a,106+a*2,149+a},0x2002060a,10+a);
+            rect({0,0,106,148},paper,9,pose.hot?gold:0xffdedaca,pose.hot?4:1);
+            bool showFace=visual.faceUp && visual.id>=0;
+            if(showFace && visual.reversed) {
+                g.TranslateTransform(53,74);
+                g.RotateTransform(180);
+                g.TranslateTransform(-53,-74);
+            }
+            if(showFace) pokerFace(PokerCard(visual.id)); else pokerBack();
+            if(pose.muted) rect({0,0,106,148},0x93062421,9);
+        } else {
             g.TranslateTransform(-125,-215);
+            for(float a:{2.f,5.f,8.f}) rect({1.5f-a,1.5f-a,247+a*2,427+a*2},0x2002060a,18+a);
+            if(visual.faceUp && visual.reversed) {
+                g.TranslateTransform(125,215);
+                g.RotateTransform(180);
+                g.TranslateTransform(-125,-215);
+            }
+            if(visual.faceUp) tarotFace(TarotCard(visual.id)); else tarotBack();
+            if(pose.hot) rect({1.5f,1.5f,247,427},0,15,tarotGold,3.2f);
+            if(pose.muted) rect({1.5f,1.5f,247,427},0x93062421,15);
         }
-        if(faceUp) tarotFace(c); else tarotBack();
-        if(hot) rect({1.5f,1.5f,247,427},0,15,tarotGold,3.2f);
-        if(muted) rect({1.5f,1.5f,247,427},0x93062421,15);
         g.Restore(state);
-    }
-    void card(float cx,float y,float scale,int id,bool muted=false,bool hot=false) {
-        GraphicsState save=g.Save();
-        g.TranslateTransform(cx-53*scale,y);
-        g.ScaleTransform(scale,scale);
-        for(float a:{1.f,3.f,5.f}) rect({-a,a,106+a*2,149+a},0x2002060a,10+a);
-        rect({0,0,106,148},paper,9,hot?gold:0xffdedaca,hot?4:1);
-        if(id<0) back(); else face(PokerCard(id));
-        if(muted) rect({0,0,106,148},0x93062421,9);
-        g.Restore(save);
     }
 };
 }

@@ -213,6 +213,10 @@ class Scene : public Stage {
     Session& session;
     View v;
     static constexpr int center=457;
+    void poker(float cx,float topY,float scale,int id,bool muted=false,bool hot=false) {
+        drawCard(CardVisual{CardKind::Poker,id,id>=0,false},
+                 CardPose{cx,topY+148*scale/2,scale,hot,muted});
+    }
     void side() {
         rect({914,74,286,666},0xff102424);
         line(914,74,914,740,border);
@@ -265,12 +269,12 @@ class Scene : public Stage {
                 muted=!v.canPlay[i];
                 if(!muted && target({x-53*scale,y-6,106*scale,148*scale+6},h[i])) y-=6;
             }
-            card(x,y,scale,h[i],muted,user && a.hot==h[i] && a.hot>=0);
+            poker(x,y,scale,h[i],muted,user && a.hot==h[i] && a.hot>=0);
         }
     }
     void middle() {
         if(v.trump<0) {
-            for(int i=3;i>=0;i--) card(100,289+i*3,.71f,-1);
+            for(int i=3;i>=0;i--) poker(100,289+i*3,.71f,-1);
             for(int d:{-1,1}) {
                 line(center+d*148,340,center+d*246,340,0x70f7d592);
                 diamond(center+d*142,340,4,0xbbf7d592);
@@ -279,7 +283,7 @@ class Scene : public Stage {
             label(center,338,v.banner,24,0xcdecd69f,true,serif);
             label(center,373,v.hint,15,0xffacd0bc);
         } else {
-            card(100,287,.68f,v.trump);
+            poker(100,287,.68f,v.trump);
             label(263,335,v.banner,21,gold,true);
             label(263,365,v.hint,14,dim);
             label(691,334,PokerCard(v.trump).name().substr(0,1),43,gold,false,symbol);
@@ -287,7 +291,7 @@ class Scene : public Stage {
             for(int i=0;i<2;i++) {
                 float x=center+(i?49:-49);
                 int id=i?v.right:v.left;
-                if(id>=0) card(x,285,.7f,id);
+                if(id>=0) poker(x,285,.7f,id);
                 else rect({x-37,285,74,104},0x20000000,8,0x60b7dbbb);
                 label(x,402,i?L"电脑":L"你",13,dim);
             }
@@ -365,7 +369,8 @@ public:
             star(cardX,385,34,14,8,-1.5707963f,0,tarotGold,1.4f);
             label(cardX,472,L"尚未抽牌",16,dim,true);
         } else {
-            tarotCard(TarotCard(t.card),cardX,cardY,cardScale,t.faceUp,t.reversed);
+            drawCard(CardVisual{CardKind::Tarot,t.card,t.faceUp,t.reversed},
+                     CardPose{cardX,cardY,cardScale});
         }
 
         rect({660,123,486,570},0x26000000,24);

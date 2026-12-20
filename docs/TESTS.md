@@ -21,4 +21,4 @@
 
 规则和存档的测试源码在 tests/check.cpp。界面测试 tests/visual.cpp 直接调用正式绘图和命中判断并启动隐藏的 Win32 窗口，未用真人鼠标逐项走查。build 目录包含可复核的图像和示例存档。运行脚本前请关闭同名测试进程。
 
-塔罗牌面预览由 tests/tarot.cpp 调用正式的 `Paint::tarotCard()` 生成，并用断言核对 `TarotCard::majorPack()` 共 22 张、第 17 号“星星”的中英文名、关键词、类别和越界拒绝。运行 `tarot-preview.bat` 输出 `tarot-preview.png`（22 张大阿卡纳 + 1 张牌背）与 `tarot-star.png`（单卡）。
+塔罗牌面预览由 tests/tarot.cpp 调用正式的 `Paint::drawCard(CardVisual, CardPose)` 生成，并用断言核对 `TarotCard::majorPack()` 共 22 张、第 17 号“星星”的中英文名、关键词、类别和越界拒绝。运行 `tarot-preview.bat` 输出 `tarot-preview.png`（22 张大阿卡纳 + 1 张牌背）与 `tarot-star.png`（单卡）。
