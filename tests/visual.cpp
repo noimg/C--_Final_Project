@@ -278,6 +278,19 @@ int main() {
         assert(std::fabs(d.cardHits[0].pose.rotation)<.01f);
         assert(rightClickLogical(d,startPose.cx+100.f,startPose.cy+200.f));
         assert(d.debugMenu.open);
+        render(d,L"debug-menu.png");
+        click(d,DebugMove);
+        assert(d.motion.active && d.motion.type==CardMotion::Move && d.motion.index==0);
+        assert(std::fabs(d.motion.fromDx)>1.f && std::fabs(d.motion.fromDy)>1.f && d.motion.fromScale<1.f);
+        d.advanceMotion(d.motion.duration*0.35f);
+        assert(d.motion.active);
+        render(d,L"debug-move-mid.png");
+        d.advanceMotion(d.motion.duration);
+        assert(!d.motion.active);
+        render(d,L"debug-flipped.png");
+        assert(std::fabs(d.cardHits[0].pose.cx-startPose.cx)<.01f);
+        assert(std::fabs(d.cardHits[0].pose.cy-startPose.cy)<.01f);
+        assert(std::fabs(d.cardHits[0].pose.scale-startPose.scale)<.01f);
         d.run(nullptr,None);
         assert(!d.debugMenu.open);
     }

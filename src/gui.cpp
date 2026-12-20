@@ -5,7 +5,7 @@
 namespace ui {
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
-    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,
+    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,DebugMove,
     SwitchOne=410,SwitchThree=411,TarotFocus=420
 };
 enum class Page { Main,Select,History,Table };
@@ -13,12 +13,13 @@ struct Target { Box box; int cmd; };
 struct CardHit { int index; CardVisual visual; CardPose pose; };
 struct DebugOverride { bool flipped=false; float rotation=0; };
 struct CardMotion {
-    enum Type { Flip,Rotate };
+    enum Type { Flip,Rotate,Move };
     Type type=Flip;
     bool active=false;
     int index=-1;
     bool fromFace=false,toFace=false;
     float fromAngle=0,toAngle=0;
+    float fromDx=0,fromDy=0,fromScale=1,fromRotation=0;
     float elapsed=0,duration=1;
     unsigned long long lastTick=0;
 };
@@ -98,7 +99,7 @@ struct App {
     void debugAction(HWND hwnd,int cmd) {
         debugMenu.open=false;
         if(!debugMode || motion.active) return;
-        if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW) return;
+        if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW && cmd!=DebugMove) return;
         const CardHit* hit=nullptr;
         for(const auto& h:cardHits) if(h.index==debugMenu.index) { hit=&h; break; }
         if(!hit) return;
@@ -115,7 +116,7 @@ struct App {
             motion.duration=500.f;
             motion.lastTick=GetTickCount64();
             motion.active=true;
-        } else {
+        } else if(cmd==DebugRotateCW || cmd==DebugRotateCCW) {
             float turn=cmd==DebugRotateCW?90.f:-90.f;
             float from=hit->pose.rotation;
             ov.rotation+=turn;
@@ -125,6 +126,20 @@ struct App {
             motion.toAngle=from+turn;
             motion.elapsed=0;
             motion.duration=260.f;
+            motion.lastTick=GetTickCount64();
+            motion.active=true;
+        } else {
+            // Preview Move using the generic ease-out slide-in: start from a
+            // nearby lift position and settle on the current target pose.
+            float dir=hit->pose.cx<600.f?1.f:-1.f;
+            motion.type=CardMotion::Move;
+            motion.index=hit->index;
+            motion.fromDx=dir*170.f;
+            motion.fromDy=-70.f;
+            motion.fromScale=.86f;
+            motion.fromRotation=-5.f;
+            motion.elapsed=0;
+            motion.duration=280.f;
             motion.lastTick=GetTickCount64();
             motion.active=true;
         }
@@ -159,7 +174,7 @@ struct App {
             if(debugMenu.open) closeDebugMenu();
             return;
         }
-        if(cmd==DebugFlip || cmd==DebugRotateCW || cmd==DebugRotateCCW) { debugAction(hwnd,cmd); return; }
+        if(cmd==DebugFlip || cmd==DebugRotateCW || cmd==DebugRotateCCW || cmd==DebugMove) { debugAction(hwnd,cmd); return; }
         if(cmd>=TarotFocus && cmd<=TarotFocus+2) {
             if(page==Page::Table) tarotFocus=cmd-TarotFocus;
             return;
@@ -300,8 +315,14 @@ protected:
                 pose.squashX*=std::max(.012f,std::fabs(std::cos(angle)));
                 pose.lift=std::sin(angle);
                 pose.sheen=e;
-            } else {
+            } else if(a.motion.type==CardMotion::Rotate) {
                 pose.rotation=a.motion.fromAngle+(a.motion.toAngle-a.motion.fromAngle)*e;
+            } else {
+                float out=1.f-std::pow(1.f-t,3);
+                pose.cx+=a.motion.fromDx*(1.f-out);
+                pose.cy+=a.motion.fromDy*(1.f-out);
+                pose.scale*=a.motion.fromScale+(1.f-a.motion.fromScale)*out;
+                pose.rotation+=a.motion.fromRotation*(1.f-out);
             }
         }
         Paint::drawCard(visual,pose);
@@ -387,7 +408,7 @@ protected:
     void debugPopup() {
         if(!a.debugMenu.open) return;
         a.targets.clear();
-        const float pw=224,ph=174;
+        const float pw=224,ph=212;
         float px=std::max(8.f,std::min(1200.f-pw-8.f,a.debugMenu.x+10.f));
         float py=std::max(84.f,std::min(740.f-ph-8.f,a.debugMenu.y+10.f));
         rect({px,py+5,pw,ph},0x40000000,16);
@@ -396,7 +417,7 @@ protected:
         diamond(px+27,py+27,4.5f,gold);
         left(px+50,py+27,L"卡牌调试",17,paper,true);
         line(px+16,py+46,px+pw-16,py+46,border);
-        Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30},b3={px+14,py+130,pw-28,30};
+        Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30},b3={px+14,py+130,pw-28,30},b4={px+14,py+168,pw-28,30};
         if(a.debugMenu.canFlip) button(b1,DebugFlip,L"Flip  翻牌",false,L"",15,10);
         else {
             rect({b1.x,b1.y+3,b1.w,b1.h},0x18000000,10);
@@ -405,6 +426,7 @@ protected:
         }
         button(b2,DebugRotateCW,L"顺时针旋转 90°",false,L"",15,10);
         button(b3,DebugRotateCCW,L"逆时针旋转 90°",false,L"",15,10);
+        button(b4,DebugMove,L"Move  移动",false,L"",15,10);
     }
 };
 class Scene : public Stage {
