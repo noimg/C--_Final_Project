@@ -116,11 +116,12 @@ protected:
     explicit PokerGame(uint32_t seed) : deck(PokerCard::standardPack(),seed) {}
     View hands(bool conceal, bool showFirst) const;
 };
-using Factory = std::unique_ptr<Game>(*)(uint32_t);
+using Factory = std::unique_ptr<Game>(*)(uint32_t,int);
 struct Rules {
     std::string key;
     Text title, english, summary, emblem;
     std::vector<Text> help;
+    int modes;
     Factory create;
 };
 const std::vector<Rules>& catalog();
@@ -135,17 +136,19 @@ struct Stats {
 class Session {
     size_t index_;
     uint32_t seed_;
+    int mode_ = 0;
     Stats previous;
     std::vector<int> moves;
     std::unique_ptr<Game> current;
 public:
     Session(size_t index, uint32_t seed);
     size_t index() const { return index_; }
+    int mode() const { return mode_; }
     const Rules& rules() const { return catalog().at(index_); }
     const Game& game() const { return *current; }
     Stats stats() const;
     bool act(int code);
-    void deal(uint32_t seed);
+    bool deal(uint32_t seed, int mode = -1);
     std::string encode() const;
     bool restore(const std::string& line);
 };

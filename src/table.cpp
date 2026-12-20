@@ -71,7 +71,7 @@ View PokerGame::hands(bool conceal, bool showFirst) const {
     return v;
 }
 Session::Session(size_t i,uint32_t seed)
-    : index_(i),seed_(seed),current(rules().create(seed)) {}
+    : index_(i),seed_(seed),mode_(0),current(rules().create(seed_,mode_)) {}
 Stats Session::stats() const {
     Stats s=previous;
     switch(game().result()) {
@@ -88,15 +88,19 @@ bool Session::act(int code) {
     moves.push_back(code);
     return true;
 }
-void Session::deal(uint32_t seed) {
+bool Session::deal(uint32_t seed,int mode) {
+    if(mode>=0 && mode>=rules().modes) return false;
+    int chosen=mode<0 ? mode_ : mode;
     previous=stats();
     seed_=seed;
+    mode_=chosen;
     moves.clear();
-    current=rules().create(seed);
+    current=rules().create(seed_,mode_);
+    return true;
 }
 std::string Session::encode() const {
     std::ostringstream out;
-    out<<rules().key<<' '<<seed_<<' '<<previous.win<<' '<<previous.draw<<' '<<previous.loss;
+    out<<rules().key<<' '<<seed_<<' '<<mode_<<' '<<previous.win<<' '<<previous.draw<<' '<<previous.loss;
     for(int move:moves) out<<' '<<move;
     return out.str();
 }
@@ -104,11 +108,15 @@ bool Session::restore(const std::string& line) {
     std::istringstream in(line);
     std::string key;
     uint32_t seed;
+    int mode;
     Stats s;
-    if(!(in>>key>>seed>>s.win>>s.draw>>s.loss) || key!=rules().key) return false;
+    if(!(in>>key>>seed>>mode>>s.win>>s.draw>>s.loss) || key!=rules().key) return false;
+    if(mode<0 || mode>=rules().modes) return false;
     for(int n:{s.win,s.draw,s.loss}) if(n<0 || n>100000000) return false;
     Session temp(index_,seed);
     temp.previous=s;
+    temp.mode_=mode;
+    temp.current=rules().create(seed,mode);
     int code;
     while(in>>code) if(!temp.act(code)) return false;
     if(temp.encode()!=line) return false;
@@ -129,9 +137,28 @@ static uint32_t checksum(const std::string& body) {
     return hash;
 }
 std::string Workshop::snapshot() const {
-    std::string body="WORKSHOP-2 "+std::to_string(selected)+"\n";
+    std::string body="WORKSHOP-3 "+std::to_string(selected)+"\n";
     for(const auto& session:tables) body+=session.encode()+"\n";
     return body+std::to_string(checksum(body))+"\n";
+}
+static bool upgradeLegacyLine(const std::string& line,std::string& upgraded) {
+    std::istringstream in(line);
+    std::string key;
+    uint32_t seed;
+    Stats s;
+    if(!(in>>key>>seed>>s.win>>s.draw>>s.loss)) return false;
+    std::ostringstream out;
+    std::ostringstream legacy;
+    out<<key<<' '<<seed<<" 0 "<<s.win<<' '<<s.draw<<' '<<s.loss;
+    legacy<<key<<' '<<seed<<' '<<s.win<<' '<<s.draw<<' '<<s.loss;
+    int code;
+    while(in>>code) {
+        out<<' '<<code;
+        legacy<<' '<<code;
+    }
+    if(!in.eof() || legacy.str()!=line) return false;
+    upgraded=out.str();
+    return true;
 }
 bool Workshop::restore(const std::string& data) {
     if(data.size()>16384) return false;
@@ -142,19 +169,36 @@ bool Workshop::restore(const std::string& data) {
     std::string line;
     if(!(in>>version>>chosen) || chosen>=tables.size()) return false;
     std::getline(in,line);
-    if(version=="WORKSHOP-2") {
+    if(version=="WORKSHOP-3") {
         for(auto& session:draft.tables)
             if(!std::getline(in,line) || !session.restore(line)) return false;
         draft.selected=chosen;
         // Require canonical encoding, complete legal replay and matching checksum.
         if(draft.snapshot()!=data) return false;
+    } else if(version=="WORKSHOP-2") {
+        // v2 had no spread mode. Every old table becomes a single-card (mode 0)
+        // table; verify the old checksum and exact legacy encoding before
+        // replacing the current workspace.
+        std::string body="WORKSHOP-2 "+std::to_string(chosen)+"\n";
+        for(auto& session:draft.tables) {
+            std::string oldLine,newLine;
+            if(!std::getline(in,oldLine) || !upgradeLegacyLine(oldLine,newLine) ||
+               !session.restore(newLine)) return false;
+            body+=oldLine+"\n";
+        }
+        if(body+std::to_string(checksum(body))+"\n"!=data) return false;
+        draft.selected=chosen;
     } else if(version=="WORKSHOP-1") {
-        // v1 stored the two poker tables. Keep them and add a fresh tarot table.
+        // v1 stored the two poker tables without a mode. Upgrade those lines
+        // and keep a fresh tarot table in single-card mode.
         if(chosen>=2) return false;
-        for(size_t i=0;i<2;i++)
-            if(!std::getline(in,line) || !draft.tables[i].restore(line)) return false;
         std::string body="WORKSHOP-1 "+std::to_string(chosen)+"\n";
-        for(size_t i=0;i<2;i++) body+=draft.tables[i].encode()+"\n";
+        for(size_t i=0;i<2;i++) {
+            std::string oldLine,newLine;
+            if(!std::getline(in,oldLine) || !upgradeLegacyLine(oldLine,newLine) ||
+               !draft.tables[i].restore(newLine)) return false;
+            body+=oldLine+"\n";
+        }
         if(body+std::to_string(checksum(body))+"\n"!=data) return false;
         draft.selected=chosen;
     } else return false;

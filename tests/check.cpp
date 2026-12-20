@@ -8,14 +8,34 @@ static void check(bool ok,const char* test) {
     std::cout<<(ok?"PASS  ":"FAIL  ")<<test<<std::endl;
     if(!ok) std::exit(1);
 }
+static bool sameView(const View& a,const View& b) {
+    if(a.tarot.size()!=b.tarot.size() || a.buttons.size()!=b.buttons.size()) return false;
+    for(size_t i=0;i<a.tarot.size();++i)
+        if(a.tarot[i].card!=b.tarot[i].card || a.tarot[i].faceUp!=b.tarot[i].faceUp ||
+           a.tarot[i].reversed!=b.tarot[i].reversed) return false;
+    for(size_t i=0;i<a.buttons.size();++i)
+        if(a.buttons[i].code!=b.buttons[i].code || a.buttons[i].label!=b.buttons[i].label) return false;
+    return a.bottom==b.bottom && a.top==b.top && a.stock==b.stock &&
+           a.banner==b.banner && a.status==b.status && a.hint==b.hint;
+}
 static bool unchanged(Session& s,int code) {
     auto before=s.encode();
     auto log=s.game().log();
     auto v=s.game().view();
     auto result=s.game().result();
     return !s.act(code) && s.encode()==before && log==s.game().log() &&
-        result==s.game().result() && v.bottom==s.game().view().bottom &&
-        v.top==s.game().view().top && v.stock==s.game().view().stock;
+        result==s.game().result() && sameView(v,s.game().view());
+}
+static uint32_t legacyChecksum(const std::string& body) {
+    uint32_t hash=2166136261u;
+    for(unsigned char c:body) hash=(hash^c)*16777619u;
+    return hash;
+}
+static std::string legacySave(const std::string& version,size_t chosen,
+                              const std::vector<std::string>& lines) {
+    std::string body=version+" "+std::to_string(chosen)+"\n";
+    for(const std::string& line:lines) body+=line+"\n";
+    return body+std::to_string(legacyChecksum(body))+"\n";
 }
 static bool playRound(Session& s,bool& tested) {
     auto v=s.game().view();
@@ -141,11 +161,210 @@ int main(int argc,char** argv) {
         "trump 43 0 0 0\n"
         "993338725\n";
     Workshop migrated(7);
-    bool mok=migrated.restore(legacy) && migrated.snapshot().find("WORKSHOP-2 0\n")==0 &&
-             migrated.at(2).rules().key=="tarot" && migrated.at(2).game().view().tarot[0].card==-1 &&
-             migrated.at(0).encode()=="blackjack 42 0 0 0" && migrated.at(1).encode()=="trump 43 0 0 0";
-    std::string v2=migrated.snapshot();
+    bool mok=migrated.restore(legacy) && migrated.snapshot().find("WORKSHOP-3 0\n")==0 &&
+             migrated.at(2).rules().key=="tarot" && migrated.at(2).mode()==0 &&
+             migrated.at(2).game().view().tarot.size()==1 &&
+             migrated.at(2).game().view().tarot[0].card==-1 &&
+             migrated.at(0).encode()=="blackjack 42 0 0 0 0" && migrated.at(1).encode()=="trump 43 0 0 0 0";
+    std::string v3=migrated.snapshot();
     Workshop reopen(9);
-    mok=mok && reopen.restore(v2) && reopen.snapshot()==v2;
-    check(mok,"14 WORKSHOP-1 save migrates to v2 with an empty tarot table");
+    mok=mok && reopen.restore(v3) && reopen.snapshot()==v3;
+    check(mok,"14 WORKSHOP-1 save migrates to v3 with an empty single-card tarot table");
+
+    // 15: second tarot mode, ordered reveal, replay and mode persistence.
+    bool spreadOk=catalog().size()==3 && catalog()[0].modes==1 && catalog()[1].modes==1 &&
+                  catalog()[2].modes==2 && catalog()[2].help.size()>=4;
+    Session three(2,42);
+    bool dealt3=three.deal(42,1);
+    spreadOk=spreadOk && dealt3 && three.mode()==1;
+    View empty3=three.game().view();
+    spreadOk=spreadOk && empty3.tarot.size()==3 && empty3.banner==L"过去 / 现在 / 未来" &&
+             empty3.stock==L"大阿卡纳  ·  22 张" && empty3.status==L"静下心来" &&
+             empty3.hint==L"抽三张，依次读一读它们的指引。" &&
+             empty3.buttons.size()==1 && empty3.buttons[0].code==TarotDraw &&
+             empty3.buttons[0].label==L"抽取三张";
+    for(size_t i=0;spreadOk && i<empty3.tarot.size();++i)
+        spreadOk=empty3.tarot[i].card==-1 && !empty3.tarot[i].faceUp && !empty3.tarot[i].reversed;
+    spreadOk=spreadOk && unchanged(three,TarotReveal) && unchanged(three,Stand) && unchanged(three,Next);
+
+    bool drew3=spreadOk && three.act(TarotDraw);
+    spreadOk=spreadOk && drew3;
+    View drawn3=three.game().view();
+    std::string afterDraw=three.encode();
+    spreadOk=spreadOk && drawn3.tarot.size()==3 && drawn3.banner==L"过去 / 现在 / 未来" &&
+             drawn3.status==L"牌已抽出" && drawn3.hint==L"按顺序翻开下一张，看看此刻的回应。" &&
+             drawn3.buttons.size()==1 && drawn3.buttons[0].code==TarotReveal &&
+             drawn3.buttons[0].label==L"翻开下一张";
+    std::set<int> seen3;
+    for(size_t i=0;spreadOk && i<drawn3.tarot.size();++i) {
+        seen3.insert(drawn3.tarot[i].card);
+        spreadOk=drawn3.tarot[i].card>=0 && drawn3.tarot[i].card<22 &&
+                 !drawn3.tarot[i].faceUp && !drawn3.tarot[i].reversed;
+    }
+    spreadOk=spreadOk && seen3.size()==3 && !three.game().log().empty() &&
+             three.game().log().back()==L"抽出三张牌，背面朝上";
+    spreadOk=spreadOk && unchanged(three,TarotDraw) && unchanged(three,Stand) &&
+             unchanged(three,Next) && three.encode()==afterDraw;
+
+    std::vector<bool> actual3(3,false);
+    for(int round=1;round<=3 && spreadOk;++round) {
+        spreadOk=three.act(TarotReveal);
+        if(!spreadOk) break;
+        View cur=three.game().view();
+        spreadOk=cur.tarot.size()==3 && cur.banner==L"过去 / 现在 / 未来";
+        for(int i=0;spreadOk && i<3;++i) {
+            bool open=i<round;
+            spreadOk=cur.tarot[i].card==drawn3.tarot[i].card &&
+                     cur.tarot[i].faceUp==open &&
+                     (open || !cur.tarot[i].reversed);
+            if(i==round-1) actual3[i]=cur.tarot[i].reversed;
+            else if(open) spreadOk=spreadOk && cur.tarot[i].reversed==actual3[i];
+        }
+        spreadOk=spreadOk && three.game().result()==(round<3 ? Playing : Completed) &&
+                 three.game().log().size()==size_t(2+round);
+        if(!spreadOk) break;
+        static const wchar_t* position[]={L"过去",L"现在",L"未来"};
+        TarotCard card(drawn3.tarot[round-1].card);
+        Text expected=L"翻开 "+Text(position[round-1])+L" · "+card.name()+
+                      (actual3[round-1]?L"（逆位）":L"（正位）")+L" · "+
+                      (actual3[round-1]?card.reversedMotto():card.motto());
+        spreadOk=three.game().log().back()==expected;
+        if(round<3)
+            spreadOk=spreadOk && cur.status==L"牌已抽出" &&
+                     cur.hint==L"按顺序翻开下一张，看看此刻的回应。" &&
+                     cur.buttons.size()==1 && cur.buttons[0].code==TarotReveal &&
+                     cur.buttons[0].label==L"翻开下一张";
+    }
+    View done3=three.game().view();
+    spreadOk=spreadOk && done3.tarot.size()==3 && done3.banner==L"过去 / 现在 / 未来" &&
+             done3.status==L"三张牌已翻开" &&
+             done3.hint==L"把三张牌连成一段话，留意它们之间的顺序。" &&
+             done3.buttons.empty() && three.game().result()==Completed;
+    for(size_t i=0;spreadOk && i<done3.tarot.size();++i)
+        spreadOk=done3.tarot[i].card==drawn3.tarot[i].card && done3.tarot[i].faceUp &&
+                 done3.tarot[i].reversed==actual3[i];
+    spreadOk=spreadOk && unchanged(three,TarotReveal) && unchanged(three,TarotDraw) && unchanged(three,Stand);
+
+    std::string encoded3=three.encode();
+    Session restored3(2,77);
+    bool restoredOk=restored3.restore(encoded3);
+    spreadOk=spreadOk && restoredOk && restored3.mode()==1 && restored3.encode()==encoded3 &&
+             restored3.game().result()==Completed && restored3.game().log()==three.game().log() &&
+             sameView(restored3.game().view(),done3);
+
+    int upright3=0,reversed3=0;
+    for(int seed=0;seed<32 && spreadOk;++seed) {
+        Session a(2,seed),b(2,0);
+        spreadOk=a.deal(seed,1) && b.deal(seed,1);
+        std::set<int> unique;
+        for(int step=0;step<4 && spreadOk;++step) {
+            int code=step==0 ? TarotDraw : TarotReveal;
+            spreadOk=a.act(code) && b.act(code) && a.encode()==b.encode() &&
+                     a.game().log()==b.game().log() && sameView(a.game().view(),b.game().view());
+            if(step==0 && spreadOk) {
+                View av=a.game().view();
+                spreadOk=av.tarot.size()==3;
+                for(size_t i=0;spreadOk && i<av.tarot.size();++i) {
+                    unique.insert(av.tarot[i].card);
+                    spreadOk=av.tarot[i].card>=0 && av.tarot[i].card<22 && !av.tarot[i].faceUp;
+                }
+                spreadOk=spreadOk && unique.size()==3;
+            }
+        }
+        spreadOk=spreadOk && a.game().result()==Completed;
+        if(spreadOk) {
+            View av=a.game().view();
+            for(size_t i=0;i<av.tarot.size();++i) (av.tarot[i].reversed?reversed3:upright3)++;
+        }
+    }
+    spreadOk=spreadOk && upright3>0 && reversed3>0;
+
+    bool keptMode=three.deal(100);
+    View fresh3=three.game().view();
+    spreadOk=spreadOk && keptMode && three.mode()==1 && three.encode()=="tarot 100 1 0 0 0" &&
+             fresh3.tarot.size()==3 && fresh3.banner==L"过去 / 现在 / 未来" &&
+             fresh3.status==L"静下心来";
+    for(size_t i=0;spreadOk && i<fresh3.tarot.size();++i)
+        spreadOk=fresh3.tarot[i].card==-1 && !fresh3.tarot[i].faceUp && !fresh3.tarot[i].reversed;
+
+    std::string beforeBad=three.encode();
+    View beforeBadView=three.game().view();
+    auto beforeBadLog=three.game().log();
+    bool badMode1=!three.deal(555,2),badMode2=!three.deal(555,99);
+    spreadOk=spreadOk && badMode1 && badMode2 && three.encode()==beforeBad &&
+             beforeBadLog==three.game().log() && sameView(beforeBadView,three.game().view());
+    Session poker(0,42);
+    std::string pokerBefore=poker.encode();
+    spreadOk=spreadOk && !poker.deal(42,1) && !poker.deal(42,2) && poker.mode()==0 &&
+             poker.encode()==pokerBefore;
+
+    const Text spreadPath=L"spread-mode.save";
+    Workshop spreadSaved(5);
+    bool ioOk=spreadSaved.select(2) && spreadSaved.active().deal(321,1) &&
+              spreadSaved.active().act(TarotDraw) && spreadSaved.active().act(TarotReveal);
+    View partial=spreadSaved.active().game().view();
+    ioOk=ioOk && spreadSaved.save(spreadPath);
+    std::string fullSaved=spreadSaved.snapshot();
+    Workshop spreadLoaded(6);
+    ioOk=ioOk && spreadLoaded.load(spreadPath) && spreadLoaded.at(2).mode()==1 &&
+          spreadLoaded.snapshot()==fullSaved &&
+          spreadLoaded.at(2).encode()==spreadSaved.at(2).encode() &&
+          spreadLoaded.at(2).game().log()==spreadSaved.at(2).game().log() &&
+          sameView(spreadLoaded.at(2).game().view(),partial);
+    _wremove(spreadPath.c_str());
+    spreadOk=spreadOk && ioOk;
+    check(spreadOk,"15 Three-card spread: modes, ordered reveal, replay, restore and rejects");
+
+    // 16: legacy WORKSHOP-2/1 checksums, migration and rejection.
+    const std::string oldV2=legacySave("WORKSHOP-2",2,{
+        "blackjack 42 0 0 0","trump 43 0 0 0","tarot 44 0 0 0 55 56"});
+    Workshop m2(7);
+    bool v2ok=m2.restore(oldV2) && m2.snapshot().find("WORKSHOP-3 2\n")==0 &&
+        m2.at(0).mode()==0 && m2.at(1).mode()==0 && m2.at(2).mode()==0 &&
+        m2.at(0).encode()=="blackjack 42 0 0 0 0" &&
+        m2.at(1).encode()=="trump 43 0 0 0 0" &&
+        m2.at(2).encode()=="tarot 44 0 0 0 0 55 56" &&
+        m2.at(2).game().result()==Completed && m2.at(2).game().view().tarot.size()==1 &&
+        m2.at(2).game().view().tarot[0].faceUp &&
+        m2.at(2).game().view().tarot[0].card>=0 && m2.at(2).game().view().tarot[0].card<22;
+    std::string m2snap=m2.snapshot();
+    Workshop m2reopen(8);
+    v2ok=v2ok && m2reopen.restore(m2snap) && m2reopen.snapshot()==m2snap && m2reopen.at(2).mode()==0;
+
+    const std::string oldV1=legacySave("WORKSHOP-1",0,{"blackjack 42 0 0 0","trump 43 0 0 0"});
+    bool v1checksum=oldV1=="WORKSHOP-1 0\nblackjack 42 0 0 0\ntrump 43 0 0 0\n993338725\n";
+    Workshop v1(7);
+    bool v1ok=v1.restore(oldV1) && v1.snapshot().find("WORKSHOP-3 0\n")==0 &&
+        v1.at(2).mode()==0 && v1.at(2).game().view().tarot.size()==1 &&
+        v1.at(2).game().view().tarot[0].card==-1;
+
+    std::string badSum=oldV2,badV1Sum=oldV1;
+    badSum[badSum.size()-2]=(badSum[badSum.size()-2]=='0'?'1':'0');
+    badV1Sum[badV1Sum.size()-2]=(badV1Sum[badV1Sum.size()-2]=='0'?'1':'0');
+    std::string truncatedV2=oldV2.substr(0,oldV2.size()-3);
+    std::string extraV2=oldV2+"extra\n";
+    std::string replayBadV2=legacySave("WORKSHOP-2",2,{
+        "blackjack 42 0 0 0","trump 43 0 0 0","tarot 44 0 0 0 56"});
+    std::string statsBadV2=legacySave("WORKSHOP-2",0,{
+        "blackjack 42 100000001 0 0","trump 43 0 0 0","tarot 44 0 0 0"});
+    std::string keyBadV2=legacySave("WORKSHOP-2",0,{
+        "trump 42 0 0 0","trump 43 0 0 0","tarot 44 0 0 0"});
+    std::string chosenBadV2=legacySave("WORKSHOP-2",3,{
+        "blackjack 42 0 0 0","trump 43 0 0 0","tarot 44 0 0 0"});
+    std::string chosenBadV1=legacySave("WORKSHOP-1",2,{
+        "blackjack 42 0 0 0","trump 43 0 0 0"});
+    std::string truncatedV1=oldV1.substr(0,oldV1.size()-3);
+    std::string replayBadV1=legacySave("WORKSHOP-1",0,{
+        "blackjack 42 0 0 0","trump 43 0 0 0 52 52"});
+    Workshop probe(7);
+    std::string pristine=probe.snapshot();
+    bool rejectOk=!probe.restore(badSum) && !probe.restore(badV1Sum) &&
+        !probe.restore(truncatedV2) && !probe.restore(extraV2) &&
+        !probe.restore(replayBadV2) && !probe.restore(statsBadV2) &&
+        !probe.restore(keyBadV2) && !probe.restore(chosenBadV2) &&
+        !probe.restore(chosenBadV1) && !probe.restore(truncatedV1) &&
+        !probe.restore(replayBadV1) && !probe.restore("WORKSHOP-9 0\n");
+    rejectOk=rejectOk && probe.snapshot()==pristine;
+    check(v2ok && v1checksum && v1ok && rejectOk,
+          "16 WORKSHOP-2/1 legacy checksum, migration and damaged-save rejection");
 }

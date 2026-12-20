@@ -142,6 +142,9 @@ int main() {
         render(t,L"tarot-drawn.png");
         click(t,TarotReveal);
         assert(t.work.active().game().result()==Completed);
+        assert(t.motion.active && t.motion.type==CardMotion::Flip && t.motion.index==0);
+        t.advanceMotion(t.motion.duration);
+        assert(!t.motion.active);
         View tv=t.work.active().game().view();
         assert(tv.tarot.size()==1 && tv.tarot[0].card>=0 && tv.tarot[0].faceUp);
         render(t,L"tarot-revealed.png");
@@ -155,6 +158,66 @@ int main() {
         assert(t.work.active().game().result()==Playing);
         assert(t.work.active().game().view().tarot[0].card==-1);
         render(t,L"tarot-ready.png");
+    }
+    {
+        App f;
+        f.work=Workshop(42);
+        f.page=Page::Table;
+        assert(f.work.select(2));
+        render(f,L"tarot-ready.png");
+        click(f,SwitchThree);
+        assert(f.work.active().mode()==1 && f.work.active().game().result()==Playing);
+        View v=f.work.active().game().view();
+        assert(v.tarot.size()==3 && v.tarot[0].card==-1 && v.buttons.size()==1 &&
+               v.buttons[0].code==TarotDraw && v.buttons[0].label==L"抽取三张");
+        render(f,L"tarot3-ready.png");
+        click(f,TarotDraw);
+        v=f.work.active().game().view();
+        assert(v.tarot.size()==3);
+        bool distinct=v.tarot[0].card>=0 && v.tarot[1].card>=0 && v.tarot[2].card>=0 &&
+                      v.tarot[0].card!=v.tarot[1].card && v.tarot[0].card!=v.tarot[2].card &&
+                      v.tarot[1].card!=v.tarot[2].card;
+        assert(distinct);
+        for(const auto& slot:v.tarot) assert(slot.card>=0 && !slot.faceUp && !slot.reversed);
+        assert(v.buttons.size()==1 && v.buttons[0].code==TarotReveal && v.buttons[0].label==L"翻开下一张");
+        render(f,L"tarot3-drawn.png");
+        for(int i=0;i<3;i++) {
+            click(f,TarotReveal);
+            assert(f.motion.active && f.motion.type==CardMotion::Flip && f.motion.index==i);
+            assert(!f.motion.fromFace && f.motion.toFace && f.tarotFocus==i);
+            f.advanceMotion(f.motion.duration*0.5f);
+            assert(f.motion.active);
+            if(i==0) render(f,L"tarot3-flip-mid.png");
+            f.advanceMotion(f.motion.duration);
+            assert(!f.motion.active);
+            v=f.work.active().game().view();
+            for(int j=0;j<3;j++) assert(v.tarot[j].faceUp==(j<=i));
+            if(i<2) assert(f.work.active().game().result()==Playing);
+            else assert(f.work.active().game().result()==Completed);
+            render(f,i==0?L"tarot3-past.png":i==1?L"tarot3-present.png":L"tarot3-future.png");
+        }
+        assert(f.tarotFocus==2);
+        click(f,TarotFocus);
+        assert(f.tarotFocus==0);
+        render(f,L"tarot3-focus-past.png");
+        f.page=Page::History;
+        f.historyGame=2;
+        render(f,L"history_tarot3.png");
+        f.page=Page::Table;
+        render(f,L"tarot3-focus-past.png");
+        click(f,Deal);
+        assert(f.work.active().mode()==1 && f.work.active().game().result()==Playing);
+        v=f.work.active().game().view();
+        assert(v.tarot.size()==3 && v.tarot[0].card==-1 && v.tarot[1].card==-1 && v.tarot[2].card==-1);
+        render(f,L"tarot3-ready.png");
+        click(f,TarotDraw);
+        render(f,L"tarot3-drawn.png");
+        click(f,SwitchOne);
+        assert(f.dialog==SwitchOne && f.work.active().mode()==1);
+        render(f,L"tarot3-switch-confirm.png");
+        click(f,Confirm);
+        assert(f.dialog==None && f.work.active().mode()==0 && f.work.active().game().result()==Playing);
+        render(f,L"tarot-ready.png");
     }
     {
         App d;

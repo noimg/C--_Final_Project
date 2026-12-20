@@ -1,6 +1,6 @@
 # 桌游工坊（Tabletop Game Workshop）
 
-Windows 离线桌面桌游模拟器，采用 C++11、Win32 和 GDI+。目前包含 21 点、王牌争夺和塔罗指引（单张指引）三款游戏，各自保留牌局、操作记录与战绩；牌桌共用一套窗口界面。
+Windows 离线桌面桌游模拟器，采用 C++11、Win32 和 GDI+。目前包含 21 点、王牌争夺和塔罗指引（单张指引 / 过去 / 现在 / 未来）三款游戏，各自保留牌局、操作记录与战绩；牌桌共用一套窗口界面。
 
 **直接玩**　把压缩包解压到可写目录，双击 CardWorkshop.exe。普通启动先进入主界面，可选择「开始游戏」「历史记录」或「退出游戏」；课堂复现请双击 demo.bat，它会跳过主界面直接进入固定起手的 21 点牌桌，起手与 [演示稿](docs/Demo.pptx) 一致。
 
@@ -36,11 +36,22 @@ g++ --version
 
 build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C++ 运行库。测试会在 build 下生成临时文件，测试明细见 [测试记录](docs/TESTS.md)。tarot-preview.bat 会在 build 下生成塔罗牌面预览 `tarot-preview.png` 与单卡 `tarot-star.png`。源文件使用 UTF-8。
 
-## 塔罗指引 · 单张指引
+## 塔罗指引 · 单张与三张牌阵
 
-22 张大阿卡纳与一张牌背全部由 GDI+ 程序化绘制，已经作为第三款游戏接入目录和牌桌。选择「开始游戏 → 塔罗指引」后：点击「抽取一张」发出背面牌，点击「翻开」查看牌名、英文名、正位或逆位及关键词，点击「再抽一张」重新洗牌；尚未翻开时点「重新抽取」会先确认。抽牌时正逆位由独立的种子随机流决定：逆位会把整张牌面旋转 180°，并显示该牌的逆位关键词。首版只支持单张牌阵，不计胜负。
+22 张大阿卡纳与一张牌背全部由 GDI+ 程序化绘制，作为第三款游戏接入目录和牌桌。选择「开始游戏 → 塔罗指引」后，右栏顶部的标签可在两个模式间切换，两个模式均不计胜负：
+
+- **单张指引**：点击「抽取一张」发出背面牌，点击「翻开」查看牌名、英文名、正位或逆位及关键词，点击「再抽一张」重新洗牌。
+- **过去 / 现在 / 未来**：点击「抽取三张」从 22 张大阿卡纳中无放回发出三张背面牌，再按 过去 → 现在 → 未来 逐张点「翻开下一张」。全部翻开才算完成，之后可点「再抽一张」。右栏默认显示最近翻开的那张牌的解读，点击已翻开的牌或位置标签可切换查看过去、现在、未来。
+
+切换到另一模式时，尚未抽牌或本局已完成即可直接切换；已抽牌但还没翻完会先弹出确认，确认后放弃当前这局，不影响其他牌桌和战绩。点「再抽一张」或读档会保留当前模式。单张与三张的抽牌正逆位都由独立的种子随机流决定：逆位会把整张牌面旋转 180°，并显示该牌的逆位关键词。
+
+两个模式的普通「翻开」按钮都接入 420 ms 的 Flip 动画：前半段显示原来的牌面并沿牌自身竖轴压窄，过半换面再展开；点击时逻辑状态已经完成，动画只负责显示，期间按钮暂时禁用。调试模式下的右键 Flip/旋转对每张已绘制的牌同样可用。
 
 ![塔罗指引牌桌](docs/tarot-guidance.png)
+
+![过去 / 现在 / 未来 三张牌阵已发牌](docs/tarot3-drawn.png)
+
+![过去 / 现在 / 未来 全部翻开并查看未来牌位](docs/tarot3-future.png)
 
 运行 `.\tarot-preview.bat` 仍可重新生成全部 22 张牌面的对照图；牌面、逆位旋转、牌背和悬停/置灰接口都在 `Paint` 中。
 
@@ -59,7 +70,7 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 - 牌背朝上且编号为 `-1` 的扑克暗牌没有可显示的正面，菜单中的 Flip 置灰，只能旋转；塔罗牌背仍有牌号，可以直接 Flip。
 - 左键点击菜单外或按 `Esc` 关闭菜单；右键另一张牌会把菜单移到新的顶层卡牌上。
 
-当前 Flip 动画由调试菜单触发，普通塔罗「翻开」按钮仍是即时翻开；后续需要时可以把同一套动画状态接到普通翻开流程。
+普通塔罗「翻开」按钮与调试菜单共用同一套 Flip 动画状态；调试菜单还额外提供旋转和临时显示覆盖，便于逐张检查三张牌阵的每张牌。
 
 ![调试右键菜单](docs/debug-menu.png)
 
@@ -82,7 +93,7 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 
 正常模式用程序旁的 workshop.sav，演示模式用 workshop.sav.demo。每种模式各有一个手动存档位置，保存会覆盖该模式旧档，退出不会自动保存。演示模式只固定首次发牌，重新发牌仍会洗牌。docs/example.sav 是相同的初始局备份，复现时直接用 demo.bat 即可。所有牌局均为模拟数据。
 
-存档按顺序记录格式版本、选中桌、各桌规则标识、种子、历史战绩、已接受的动作和校验值。当前格式为 `WORKSHOP-2`；读取时也接受 `WORKSHOP-1`，在验证旧文件完整后恢复原两张扑克牌桌，并为新增的塔罗指引补一个空牌桌。发牌使用固定的 Fisher–Yates 算法与 mt19937。读取时在临时对象内完整重放并核对编码，成功后才替换当前对象。校验用于检测意外损坏。保存先写临时文件，成功关闭后再替换原文件。
+存档按顺序记录格式版本、选中桌、各桌规则标识、种子、模式、历史战绩、已接受的动作和校验值。当前格式为 `WORKSHOP-3`；每桌编码中的模式字段让塔罗单张/三张以及重新发牌后的模式保持可恢复。读取时也接受旧的 `WORKSHOP-2`（三桌均按单张模式恢复）与 `WORKSHOP-1`（恢复两张扑克牌桌，并补一个空单张塔罗桌），在验证旧 checksum 和完整旧格式后迁移。发牌使用固定的 Fisher–Yates 算法与 mt19937。读取时在临时对象内完整重放并核对编码，成功后才替换当前对象。校验用于检测意外损坏。保存先写临时文件，成功关闭后再替换原文件。
 
 ## 类职责与生命周期
 
@@ -91,15 +102,15 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 | `Card`、`PokerCard`、`TarotCard`、`Deck<CardT>` | src/table.h、table.cpp | `Card` 是抽象卡牌接口，定义虚析构、`typeKey` 和 `name`。`PokerCard` 负责标准 52 张牌的编号、花色、点数、比大小点数和显示名；`TarotCard` 负责 0–21 号大阿卡纳的中英文名、关键词与边界校验，并提供 `majorPack()`。`Deck` 是通用类模板，按值保存传入的牌表、用种子洗牌、抽牌移除末项，空堆抛出异常。 |
 | Game、PokerGame | src/table.h | Game 保存日志及结果，提供虚析构、act 和 view。PokerGame 是标准扑克玩法的中间基类，持有 Deck<PokerCard> 与双方 PokerHand，并提供 hands 辅助函数。 |
 | Blackjack、Trump | src/games.cpp | 都派生自 PokerGame，构造时完成发牌，处理合法动作、电脑策略、结算和公开视图。两者共用 PokerGame 的牌堆、手牌与胜负记录逻辑。 |
-| TarotGame | src/games.cpp | 派生自 Game，用 Deck<TarotCard> 洗 22 张大阿卡纳，并用 seed 派生的独立随机流决定正逆位；处理 TarotDraw、TarotReveal 的抽取→翻开状态转换，翻开后结果记为 Completed，不计入胜平负统计。 |
-| Rules、catalog | src/games.cpp | 静态规则目录在首次调用时创建，保存玩法标识、名称、英文名、一句话简介、徽记、规则说明和构造函数指针。 |
-| Session | src/table.cpp | 通过 unique_ptr 独占 Game。重新发牌时销毁旧局，保留累计战绩。只记录成功操作。 |
+| TarotGame | src/games.cpp | 派生自 Game，用 Deck<TarotCard> 洗 22 张大阿卡纳，并用 seed 派生的独立随机流决定正逆位；支持 mode 0 单张与 mode 1 三张「过去 / 现在 / 未来」。两个模式都通过 TarotDraw 发出全部牌、通过 TarotReveal 翻开下一个未翻开的牌位，牌位翻完后结果记为 Completed，不计入胜平负统计。 |
+| Rules、catalog | src/games.cpp | 静态规则目录在首次调用时创建，保存玩法标识、名称、英文名、一句话简介、徽记、规则说明、模式数量和带模式的构造函数指针；塔罗有 2 个模式。 |
+| Session | src/table.cpp | 通过 unique_ptr 独占 Game。保存当前模式并交给工厂；重新发牌时默认保留模式，也可显式传入新模式。只记录成功操作。 |
 | Workshop | src/table.cpp | 按值拥有各玩法的 Session。管理选桌和整个存档，随应用退出销毁。 |
-| App、Stage、Scene、TarotScene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态、调试覆盖与动画状态。Stage 提供命中区域、按钮、共用顶栏和弹窗；MenuScene 绘制主界面、共用游戏选择页与分游戏历史页，Scene 绘制扑克牌桌，TarotScene 绘制单张指引牌桌。每次重绘临时创建场景，Paint 封装文字与牌面绘制。UI 层的 `CardVisual`（牌种、编号、正反、逆位）和 `CardPose`（中心、缩放、rotation、squashX、热区/遮罩）交给唯一入口 `drawCard()`，由它统一处理阴影、旋转、翻牌压缩和遮罩，再按 `CardKind` 分派到 `pokerFace()`、`pokerBack()`、`tarotFace()`、`tarotBack()`；`Card`、`PokerCard`、`TarotCard` 业务类不依赖 GDI+。`--debug` 下 `Stage::sceneCard()` 记录 `CardHit`，`App` 用同一个 `CardPose` 做有向矩形命中、右键菜单和 Flip/旋转动画。 |
+| App、Stage、Scene、TarotScene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态、塔罗牌位焦点、调试覆盖与动画状态。Stage 提供命中区域、按钮、共用顶栏和弹窗；MenuScene 绘制主界面、共用游戏选择页与分游戏历史页（塔罗历史按当前模式显示单张或三张摘要），Scene 绘制扑克牌桌，TarotScene 在塔罗标签下绘制单张或三张「过去 / 现在 / 未来」牌桌。每次重绘临时创建场景，Paint 封装文字与牌面绘制。UI 层的 `CardVisual`（牌种、编号、正反、逆位）和 `CardPose`（中心、缩放、rotation、squashX、热区/遮罩）交给唯一入口 `drawCard()`，由它统一处理阴影、旋转、翻牌压缩和遮罩，再按 `CardKind` 分派到 `pokerFace()`、`pokerBack()`、`tarotFace()`、`tarotBack()`；`Card`、`PokerCard`、`TarotCard` 业务类不依赖 GDI+。`Stage::sceneCard()` 对普通翻开和调试 Flip/旋转应用同一套 `CardMotion`，`--debug` 时额外登记 `CardHit`，`App` 用同一个 `CardPose` 做有向矩形命中与右键菜单。 |
 
 ## 扩展新玩法
 
-当前已有两种牌桌界面：Scene（标准扑克牌）和 TarotScene（单张塔罗指引）。新增玩法需要修改 C++ 并重新编译；若桌面结构明显不同，需要扩展 View 与 Scene。
+当前已有两种牌桌界面：Scene（标准扑克牌）和 TarotScene（塔罗单张 / 三张牌阵）。新增玩法需要修改 C++ 并重新编译；若桌面结构明显不同，需要扩展 View 与 Scene。
 
 1. 在 src/games.cpp 内派生 Game，构造函数接受 uint32_t seed。标准扑克玩法可派生 PokerGame 并复用其 `Deck<PokerCard>`、player、cpu 和 hands 辅助函数；其他牌种派生 Game 后自行定义牌堆和手牌类型，可参考 TarotGame。新玩法只从自己的牌堆发牌，电脑的选择需可重放。
 2. 实现 bool act(int code)。先验证阶段、手牌归属和规则，失败立即返回 false。成功后再移牌、更新日志和结果。沿用 PokerGame 的玩法用 0 至 51 表示手牌编号；塔罗指引使用 55/56，新操作可在 Move 或独立枚举中登记未占用编号。

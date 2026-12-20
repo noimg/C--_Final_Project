@@ -159,62 +159,106 @@ public:
 };
 
 class TarotGame : public Game {
+    struct Slot {
+        int card=-1;
+        bool reversed=false;
+        bool revealed=false;
+    };
     Deck<TarotCard> deck;
     std::mt19937 orientation;
-    int card_=-1;
-    bool reversed_=false;
-    bool revealed_=false;
+    int spread_;
+    std::vector<Slot> slots_;
+    int count() const { return spread_==0 ? 1 : 3; }
 public:
-    explicit TarotGame(uint32_t seed)
-        : deck(TarotCard::majorPack(),seed),orientation(seed^0x9e3779b9u) {
+    explicit TarotGame(uint32_t seed,int mode=0)
+        : deck(TarotCard::majorPack(),seed),orientation(seed^0x9e3779b9u),spread_(mode) {
+        if(mode<0 || mode>1) throw std::invalid_argument("TarotGame mode");
+        slots_.resize(count());
         events.push_back(L"22 张大阿卡纳已洗好");
     }
     bool act(int code) override {
         if(outcome!=Playing) return false;
         if(code==TarotDraw) {
-            if(card_>=0) return false;
-            TarotCard c=deck.draw();
-            card_=c.number();
-            reversed_=(orientation()&1u)!=0;
-            events.push_back(L"抽出一张牌，背面朝上");
+            for(const Slot& s:slots_) if(s.card>=0) return false;
+            for(Slot& s:slots_) {
+                TarotCard c=deck.draw();
+                s.card=c.number();
+                s.reversed=(orientation()&1u)!=0;
+                s.revealed=false;
+            }
+            events.push_back(spread_==0 ? L"抽出一张牌，背面朝上" : L"抽出三张牌，背面朝上");
             return true;
         }
         if(code==TarotReveal) {
-            if(card_<0 || revealed_) return false;
-            revealed_=true;
-            outcome=Completed;
-            TarotCard c(card_);
-            events.push_back(L"翻开 "+c.name()+(reversed_?L"（逆位）":L"（正位）")+
-                             L" · "+(reversed_?c.reversedMotto():c.motto()));
+            size_t i=0;
+            while(i<slots_.size() && (slots_[i].card<0 || slots_[i].revealed)) ++i;
+            if(i==slots_.size()) return false;
+            slots_[i].revealed=true;
+            bool all=true;
+            for(const Slot& s:slots_) if(s.card<0 || !s.revealed) all=false;
+            if(all) outcome=Completed;
+            TarotCard c(slots_[i].card);
+            Text event=L"翻开 ";
+            if(spread_==1) {
+                static const wchar_t* position[]={L"过去",L"现在",L"未来"};
+                event+=Text(position[i])+L" · ";
+            }
+            event+=c.name()+(slots_[i].reversed?L"（逆位）":L"（正位）")+
+                   L" · "+(slots_[i].reversed?c.reversedMotto():c.motto());
+            events.push_back(event);
             return true;
         }
         return false;
     }
     View view() const override {
         View v;
-        v.tarot.push_back({card_,revealed_,revealed_&&reversed_});
-        v.banner=L"单张指引";
+        bool drawn=false,all=true;
+        for(const Slot& s:slots_) {
+            v.tarot.push_back({s.card,s.revealed,s.revealed && s.reversed});
+            if(s.card>=0) drawn=true;
+            if(s.card<0 || !s.revealed) all=false;
+        }
+        v.banner=spread_==0 ? L"单张指引" : L"过去 / 现在 / 未来";
         v.stock=L"大阿卡纳  ·  22 张";
-        if(card_<0) {
+        if(!drawn) {
             v.status=L"静下心来";
-            v.hint=L"从 22 张大阿卡纳中抽取一张，读一读它的关键词。";
-            v.buttons={{TarotDraw,L"抽取一张"}};
-        } else if(!revealed_) {
+            if(spread_==0) {
+                v.hint=L"从 22 张大阿卡纳中抽取一张，读一读它的关键词。";
+                v.buttons={{TarotDraw,L"抽取一张"}};
+            } else {
+                v.hint=L"抽三张，依次读一读它们的指引。";
+                v.buttons={{TarotDraw,L"抽取三张"}};
+            }
+        } else if(!all) {
             v.status=L"牌已抽出";
-            v.hint=L"翻开它，看看此刻的回应。";
-            v.buttons={{TarotReveal,L"翻开"}};
+            if(spread_==0) {
+                v.hint=L"翻开它，看看此刻的回应。";
+                v.buttons={{TarotReveal,L"翻开"}};
+            } else {
+                v.hint=L"按顺序翻开下一张，看看此刻的回应。";
+                v.buttons={{TarotReveal,L"翻开下一张"}};
+            }
         } else {
-            v.status=reversed_?L"已翻开 · 逆位":L"已翻开 · 正位";
-            v.hint=reversed_?L"逆位提醒：先看见阻碍，再决定如何调整。":
-                             L"把它当作一面镜子，留意第一个念头。";
+            if(spread_==0) {
+                bool reversed=slots_[0].reversed;
+                v.status=reversed?L"已翻开 · 逆位":L"已翻开 · 正位";
+                v.hint=reversed?L"逆位提醒：先看见阻碍，再决定如何调整。":
+                                 L"把它当作一面镜子，留意第一个念头。";
+            } else {
+                v.status=L"三张牌已翻开";
+                v.hint=L"把三张牌连成一段话，留意它们之间的顺序。";
+            }
         }
         return v;
     }
 };
 
 template<class T>
-static std::unique_ptr<Game> create(uint32_t seed) {
+static std::unique_ptr<Game> create(uint32_t seed,int) {
     return std::unique_ptr<Game>(new T(seed));
+}
+static std::unique_ptr<Game> createTarot(uint32_t seed,int mode) {
+    return std::unique_ptr<Game>(new TarotGame(seed,mode));
 }
 const std::vector<Rules>& catalog() {
     static const std::vector<Rules> list={
@@ -224,7 +268,7 @@ const std::vector<Rules>& catalog() {
           L"任一方起手 21 点立即结算，双方都是则平局。",
           L"点击「要牌」再拿一张，达到 21 点自动停牌。",
           L"停牌后庄家补至至少 17 点，未爆牌且同点则平局。"
-        },create<Blackjack>},
+        },1,create<Blackjack>},
         {"trump",L"王牌争夺",L"TRUMP",L"跟花色、抢王牌，八轮定胜负",L"♠",{
           L"双方各持八张牌，左侧明牌的花色为王牌。",
           L"首轮你先出，之后由上轮赢家先出。点击手牌出牌。",
@@ -232,13 +276,14 @@ const std::vector<Rules>& catalog() {
           L"王牌胜非王牌，同花比大小（A 最大，2 最小）。",
           L"异花且都非王牌时先出者赢。每轮 1 分，末轮 2 分。",
           L"八轮后总分高者获胜。桌面左边是你，右边是电脑。"
-        },create<Trump>},
+        },1,create<Trump>},
         {"tarot",L"塔罗指引",L"TAROT",L"抽一张大阿卡纳，收听此刻的指引",L"✦",{
-          L"22 张大阿卡纳各有星徽与三个关键词。",
-          L"点击「抽取一张」，再点击「翻开」阅读牌面。",
-          L"「再抽一张」会重新洗牌；结果可存档与重放。",
-          L"单张指引是解读型牌阵，不计胜负。"
-        },create<TarotGame>}
+          L"22 张大阿卡纳各有星徽与三个关键词，两种牌阵可切换。",
+          L"「单张指引」：点击「抽取一张」，再点击「翻开」阅读牌面。",
+          L"「过去 / 现在 / 未来」：点击「抽取三张」，按顺序逐张翻开。",
+          L"三张牌连成一段话，留意它们之间的顺序与呼应。",
+          L"「再抽一张」会重新洗牌；牌阵模式与结果可存档与重放。"
+        },2,createTarot}
     };
     return list;
 }

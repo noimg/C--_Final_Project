@@ -5,7 +5,8 @@
 namespace ui {
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
-    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotate
+    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotate,
+    SwitchOne=410,SwitchThree=411,TarotFocus=420
 };
 enum class Page { Main,Select,History,Table };
 struct Target { Box box; int cmd; };
@@ -27,6 +28,7 @@ struct App {
     Workshop work;
     Text file,toast;
     int hot=None,dialog=None,scroll=0;
+    int tarotFocus=-1;
     Page page=Page::Main;
     bool historyMode=false,exiting=false;
     size_t historyGame=0;
@@ -157,13 +159,17 @@ struct App {
             return;
         }
         if(cmd==DebugFlip || cmd==DebugRotate) { debugAction(hwnd,cmd); return; }
+        if(cmd>=TarotFocus && cmd<=TarotFocus+2) {
+            if(page==Page::Table) tarotFocus=cmd-TarotFocus;
+            return;
+        }
         if(debugMode) {
             closeDebugMenu();
-            if(motion.active) {
-                motion.active=false;
-                if(hwnd) KillTimer(hwnd,2);
-            }
             debugOverrides.clear();
+        }
+        if(motion.active) {
+            motion.active=false;
+            if(hwnd) KillTimer(hwnd,2);
         }
         toast.clear();
         hot=None;
@@ -216,15 +222,52 @@ struct App {
         }
         Session& s=work.active();
         if(cmd==Home) { goMain(); return; }
+        if(cmd==SwitchOne || cmd==SwitchThree) {
+            int target=cmd==SwitchThree?1:0;
+            if(s.index()!=2 || s.mode()==target) return;
+            View sv=s.game().view();
+            bool drawn=!sv.tarot.empty() && sv.tarot[0].card>=0;
+            if(!confirmed && s.game().result()==Playing && drawn) {
+                dialog=cmd;
+                return;
+            }
+            s.deal(rng(),target);
+            tarotFocus=-1;
+            return;
+        }
         if(!confirmed && (cmd==Help || cmd==Load || (cmd==Deal && s.game().result()==Playing))) {
             dialog=cmd;
             return;
         }
         if(cmd==Save) toast=work.save(file)?L"已保存牌桌进度":L"保存失败，请检查目录权限";
-        else if(cmd==Load) toast=work.load(file)?L"已恢复牌桌进度":L"未找到有效存档，牌局未变";
-        else if(cmd==Deal) s.deal(rng());
+        else if(cmd==Load) {
+            bool ok=work.load(file);
+            toast=ok?L"已恢复牌桌进度":L"未找到有效存档，牌局未变";
+            if(ok) tarotFocus=-1;
+        }
+        else if(cmd==Deal) { s.deal(rng()); tarotFocus=-1; }
         else if(cmd>=Tab && cmd<Tab+int(catalog().size())) work.select(size_t(cmd-Tab));
-        else if(!s.act(cmd)) toast=L"当前不能这样出牌";
+        else {
+            int revealIndex=-1;
+            if(cmd==TarotReveal) {
+                View sv=s.game().view();
+                for(size_t i=0;i<sv.tarot.size();++i)
+                    if(sv.tarot[i].card>=0 && !sv.tarot[i].faceUp) { revealIndex=int(i); break; }
+            }
+            if(!s.act(cmd)) toast=L"当前不能这样出牌";
+            else if(cmd==TarotReveal && revealIndex>=0) {
+                motion.type=CardMotion::Flip;
+                motion.active=true;
+                motion.index=revealIndex;
+                motion.fromFace=false;
+                motion.toFace=true;
+                motion.elapsed=0;
+                motion.duration=420.f;
+                motion.lastTick=GetTickCount64();
+                tarotFocus=revealIndex;
+                if(hwnd) SetTimer(hwnd,2,16,nullptr);
+            }
+        }
         if(!toast.empty()) SetTimer(hwnd,1,2400,nullptr);
         scroll=0;
     }
@@ -246,21 +289,22 @@ protected:
                 visual.faceUp=visual.faceUp!=it->second.flipped;
                 pose.rotation+=it->second.rotation;
             }
-            if(a.motion.active && a.motion.index==idx) {
-                float t=std::max(0.f,std::min(1.f,a.motion.elapsed/a.motion.duration));
-                float e=t<.5f?4*t*t*t:1-std::pow(-2*t+2,3)/2;
-                if(a.motion.type==CardMotion::Flip) {
-                    visual.faceUp=t<.5f?a.motion.fromFace:a.motion.toFace;
-                    pose.squashX*=std::max(.025f,std::fabs(std::cos(e*3.14159265f)));
-                } else {
-                    pose.rotation=a.motion.fromAngle+(a.motion.toAngle-a.motion.fromAngle)*e;
-                }
+        }
+        if(a.motion.active && a.motion.index==idx) {
+            float t=std::max(0.f,std::min(1.f,a.motion.elapsed/a.motion.duration));
+            float e=t<.5f?4*t*t*t:1-std::pow(-2*t+2,3)/2;
+            if(a.motion.type==CardMotion::Flip) {
+                visual.faceUp=t<.5f?a.motion.fromFace:a.motion.toFace;
+                pose.squashX*=std::max(.025f,std::fabs(std::cos(e*3.14159265f)));
+            } else {
+                pose.rotation=a.motion.fromAngle+(a.motion.toAngle-a.motion.fromAngle)*e;
             }
         }
         Paint::drawCard(visual,pose);
         if(a.debugMode) a.cardHits.push_back(CardHit{idx,visual,pose});
     }
     bool target(Box b,int cmd) {
+        if(a.motion.active) return false;
         a.targets.push_back({b,cmd});
         return cmd==a.hot;
     }
@@ -317,7 +361,8 @@ protected:
         float x=318,y=help?151:247;
         rect({x,y,564,740-2*y},0xff173331,20,0x807faba0);
         left(x+36,y+45,help?session.rules().title+L"   ·   游戏规则":
-            a.dialog==Load?L"恢复存档？":L"重新发牌？",23,gold,true);
+            a.dialog==Load?L"恢复存档？":
+            (a.dialog==SwitchOne || a.dialog==SwitchThree)?L"切换牌阵？":L"重新发牌？",23,gold,true);
         if(help) {
             int i=0;
             for(const auto& rule:session.rules().help) {
@@ -326,7 +371,11 @@ protected:
             }
             button({x+196,516,172,47},Close,L"回到牌桌",true);
         } else {
-            left(x+36,y+98,a.dialog==Load?L"所有牌桌都将回到上次保存时的状态。":L"本局进度将丢失，未完成的对局不计入战绩。",17);
+            bool load=a.dialog==Load,switching=a.dialog==SwitchOne || a.dialog==SwitchThree;
+            Text body=load?L"所有牌桌都将回到上次保存时的状态。":
+                switching?L"当前牌局还没看完，切换会放弃本局。其他牌桌和战绩不受影响。":
+                L"本局进度将丢失，未完成的对局不计入战绩。";
+            left(x+36,y+98,body,switching?16.f:17.f);
             button({x+119,420,154,48},Close,L"取消",false);
             button({x+291,420,154,48},Confirm,L"确认",true);
         }
@@ -505,52 +554,142 @@ public:
         rect({26,94,1148,620},0,26,0x18ead194);
         header(session.index());
 
+        static const wchar_t* const positions[]={L"过去",L"现在",L"未来"};
+        static const wchar_t* const englishPositions[]={L"PAST",L"PRESENT",L"FUTURE"};
+        static const float slots[]={160,350,540};
+        const bool three=session.mode()==1;
+        const int count=int(v.tarot.size());
+        if(a.tarotFocus<0 || a.tarotFocus>=count || !v.tarot[a.tarotFocus].faceUp) {
+            a.tarotFocus=-1;
+            for(int i=count-1;i>=0;--i)
+                if(v.tarot[i].faceUp) { a.tarotFocus=i; break; }
+        }
+        const int focus=a.tarotFocus;
         TarotPlacementView t;
-        if(!v.tarot.empty()) t=v.tarot.front();
-        const float cardX=350,cardY=402,cardScale=1.18f;
-        if(t.card<0) {
-            rect({207,151,286,502},0x22000000,24,0x4fc7a65e,1.4f);
-            ring(cardX,385,45,0x55c7a65e,1.0f);
-            star(cardX,385,34,14,8,-1.5707963f,0,tarotGold,1.4f);
-            label(cardX,472,L"尚未抽牌",16,dim,true);
+        if(count>0) t=v.tarot.front();
+        const bool drawn=count>0 && v.tarot[0].card>=0;
+        bool allUp=count>0;
+        for(int i=0;i<count;i++) if(!v.tarot[i].faceUp) { allUp=false; break; }
+
+        if(!three) {
+            const float cardX=350,cardY=402,cardScale=1.18f;
+            if(t.card<0) {
+                rect({207,151,286,502},0x22000000,24,0x4fc7a65e,1.4f);
+                ring(cardX,385,45,0x55c7a65e,1.0f);
+                star(cardX,385,34,14,8,-1.5707963f,0,tarotGold,1.4f);
+                label(cardX,472,L"尚未抽牌",16,dim,true);
+            } else {
+                sceneCard(CardVisual{CardKind::Tarot,t.card,t.faceUp,t.reversed},
+                          CardPose{cardX,cardY,cardScale});
+            }
         } else {
-            sceneCard(CardVisual{CardKind::Tarot,t.card,t.faceUp,t.reversed},
-                      CardPose{cardX,cardY,cardScale});
+            label(72,158,L"THREE-CARD SPREAD",12,gold,true,serif,StringAlignmentNear);
+            left(72,196,L"过去 / 现在 / 未来",24,paper,true);
+            for(int i=0;i<3 && i<count;i++) {
+                const TarotPlacementView& slot=v.tarot[i];
+                const float cx=slots[i];
+                if(slot.card<0) {
+                    rect({cx-85,233.8f,170,292.4f},0x22000000,20,0x4fc7a65e,1.4f);
+                    ring(cx,380,32,0x55c7a65e,1.0f);
+                    star(cx,380,24,10,8,-1.5707963f,0,tarotGold,1.4f);
+                } else {
+                    sceneCard(CardVisual{CardKind::Tarot,slot.card,slot.faceUp,slot.reversed},
+                              CardPose{cx,380,.68f});
+                }
+                const bool sel=i==focus;
+                label(cx,557,positions[i],18,sel?gold:(slot.faceUp?paper:dim),true);
+                label(cx,578,englishPositions[i],10,gold,true,serif);
+                if(sel) rect({cx-22,590,44,2},gold,1);
+                if(slot.faceUp) {
+                    target({cx-85,233.8f,170,292.4f},TarotFocus+i);
+                    target({cx-60,542,120,52},TarotFocus+i);
+                }
+            }
         }
 
         rect({660,123,486,570},0x26000000,24);
         rect({660,118,486,570},0xc20e2926,24,0x36c1e0cf,1.2f);
-        label(692,160,L"SINGLE CARD  ·  ONE-CARD GUIDANCE",12,gold,true,serif,StringAlignmentNear);
-        if(t.card<0) {
-            left(692,222,v.status,40,paper,true);
-            left(692,282,v.hint,15,0xffbfd8d0);
-            line(692,340,1108,340,border);
-            left(692,378,L"牌阵只有一张牌，问题也只有一句：",16,dim);
-            left(692,412,L"此刻，我需要听见什么？",22,paper,true);
-            auto b=v.buttons.front();
-            button({692,568,240,56},b.code,b.label,true,L"",20,14);
-        } else if(!t.faceUp) {
-            left(692,222,v.status,40,paper,true);
-            left(692,282,v.hint,16,0xffbfd8d0);
-            line(692,340,1108,340,border);
-            left(692,378,L"牌面暂未翻开。",16,dim);
-            left(692,412,L"安静片刻，凭第一感觉翻开它。",22,paper,true);
-            auto b=v.buttons.front();
-            button({692,568,206,56},b.code,b.label,true,L"",20,14);
-            button({914,577,154,38},Deal,L"重新抽取",false,L"",15,10);
+        button({692,134,150,36},SwitchOne,L"单张指引",session.mode()==0,L"",15,10);
+        button({852,134,252,36},SwitchThree,L"过去 / 现在 / 未来",session.mode()==1,L"",15,10);
+        if(!three) {
+            label(692,198,L"SINGLE CARD  ·  ONE-CARD GUIDANCE",12,gold,true,serif,StringAlignmentNear);
+            if(t.card<0) {
+                left(692,260,v.status,40,paper,true);
+                left(692,320,v.hint,15,0xffbfd8d0);
+                line(692,378,1108,378,border);
+                left(692,416,L"牌阵只有一张牌，问题也只有一句：",16,dim);
+                left(692,450,L"此刻，我需要听见什么？",22,paper,true);
+                auto b=v.buttons.front();
+                button({692,568,240,56},b.code,b.label,true,L"",20,14);
+            } else if(!t.faceUp) {
+                left(692,260,v.status,40,paper,true);
+                left(692,320,v.hint,16,0xffbfd8d0);
+                line(692,378,1108,378,border);
+                left(692,416,L"牌面暂未翻开。",16,dim);
+                left(692,450,L"安静片刻，凭第一感觉翻开它。",22,paper,true);
+                auto b=v.buttons.front();
+                button({692,568,206,56},b.code,b.label,true,L"",20,14);
+                button({914,577,154,38},Deal,L"重新抽取",false,L"",15,10);
+            } else {
+                TarotCard c(t.card);
+                left(692,252,c.name(),48,paper,true);
+                label(694,300,c.english(),15,gold,true,serif,StringAlignmentNear);
+                rect({692,326,78,30},0x2ef0cc80,15,0x80f0cc80,1.1f);
+                label(731,341,t.reversed?L"逆位":L"正位",14,gold,true);
+                line(692,380,1108,380,border);
+                left(692,412,t.reversed?L"逆位关键词":L"正位关键词",14,dim);
+                left(692,454,t.reversed?c.reversedMotto():c.motto(),27,paper,true);
+                left(692,510,v.hint,16,0xffbfd8d0);
+                button({692,568,240,56},Deal,L"再抽一张",true,L"\uE72C",20,14);
+            }
         } else {
-            TarotCard c(t.card);
-            left(692,214,c.name(),48,paper,true);
-            label(694,262,c.english(),15,gold,true,serif,StringAlignmentNear);
-            rect({692,288,78,30},0x2ef0cc80,15,0x80f0cc80,1.1f);
-            label(731,303,t.reversed?L"逆位":L"正位",14,gold,true);
-            line(692,342,1108,342,border);
-            left(692,374,t.reversed?L"逆位关键词":L"正位关键词",14,dim);
-            left(692,416,t.reversed?c.reversedMotto():c.motto(),27,paper,true);
-            left(692,472,v.hint,16,0xffbfd8d0);
-            button({692,568,240,56},Deal,L"再抽一张",true,L"\uE72C",20,14);
+            label(692,198,L"THREE CARD SPREAD  ·  PAST / PRESENT / FUTURE",12,gold,true,serif,StringAlignmentNear);
+            if(!drawn) {
+                left(692,258,v.status,38,paper,true);
+                left(692,318,v.hint,16,0xffbfd8d0);
+                line(692,372,1108,372,border);
+                left(692,410,L"三张牌，三个时间点。",16,dim);
+                left(692,446,L"从过去出发，经过现在，看向未来。",22,paper,true);
+                if(!v.buttons.empty()) {
+                    auto b=v.buttons.front();
+                    button({692,568,240,56},b.code,b.label,true,L"",20,14);
+                }
+            } else if(focus<0) {
+                left(692,258,v.status,36,paper,true);
+                left(692,318,v.hint,16,0xffbfd8d0);
+                line(692,372,1108,372,border);
+                left(692,410,L"三张牌已发出。",16,dim);
+                left(692,446,L"从过去开始，翻开第一张。",22,paper,true);
+                if(!v.buttons.empty()) {
+                    auto b=v.buttons.front();
+                    button({692,568,240,56},b.code,b.label,true,L"",20,14);
+                } else if(allUp) {
+                    button({692,568,240,56},Deal,L"再抽一张",true,L"\uE72C",20,14);
+                }
+                if(!allUp) button({950,577,154,38},Deal,L"重新抽取",false,L"",15,10);
+            } else {
+                const TarotPlacementView& ft=v.tarot[focus];
+                TarotCard c(ft.card);
+                left(692,252,Text(positions[focus])+L" · "+englishPositions[focus],15,gold,true);
+                left(692,300,c.name(),42,paper,true);
+                label(692,344,c.english(),14,gold,true,serif,StringAlignmentNear);
+                rect({692,364,78,30},0x2ef0cc80,15,0x80f0cc80,1.1f);
+                label(731,379,ft.reversed?L"逆位":L"正位",14,gold,true);
+                line(692,410,1108,410,border);
+                left(692,438,ft.reversed?L"逆位关键词":L"正位关键词",14,dim);
+                left(692,480,ft.reversed?c.reversedMotto():c.motto(),25,paper,true);
+                left(692,524,v.hint,15,dim);
+                if(!v.buttons.empty()) {
+                    auto b=v.buttons.front();
+                    button({692,568,240,56},b.code,b.label,true,L"",20,14);
+                } else if(allUp) {
+                    button({692,568,240,56},Deal,L"再抽一张",true,L"\uE72C",20,14);
+                }
+                if(!allUp) button({950,577,154,38},Deal,L"重新抽取",false,L"",15,10);
+            }
         }
-        label(600,706,L"单张指引  ·  解读型牌阵  ·  不计胜负  ·  进度需手动保存",13,dim);
+        label(600,706,three?L"过去 / 现在 / 未来  ·  三张牌阵  ·  不计胜负  ·  进度需手动保存":
+                             L"单张指引  ·  解读型牌阵  ·  不计胜负  ·  进度需手动保存",13,dim);
         if(!a.toast.empty()) {
             rect({443,86,314,43},0xfff9e9c8,18);
             label(600,107,a.toast,16,dark,true);
@@ -665,13 +804,16 @@ class MenuScene : public Stage {
         Outcome out=s.game().result();
         const std::vector<Text>& log=s.game().log();
         View hv=s.game().view();
+        static const wchar_t* const positions[]={L"过去",L"现在",L"未来"};
+        static const wchar_t* const englishPositions[]={L"PAST",L"PRESENT",L"FUTURE"};
         bool tarot=!hv.tarot.empty();
+        int count=int(hv.tarot.size());
         TarotPlacementView tp;
         if(tarot) tp=hv.tarot.front();
         button({986,32,164,42},Back,L"选择游戏",false,L"\uE72B",15,10);
         label(600,116,r.title+L"  ·  历史记录",34,paper,true);
         label(600,156,r.english+L"  ·  HISTORY",12,gold,true,serif);
-        label(600,190,tarot?L"单张指引不设胜负，保留当前牌面与本局操作记录":
+        label(600,190,tarot?L"牌阵不设胜负，保留当前牌面与本局操作记录":
                              L"该游戏的累计战绩与本局操作记录独立保存",15,dim);
 
         const float px=72,py=224,pw=338,ph=396;
@@ -681,21 +823,44 @@ class MenuScene : public Stage {
             label(px+32,py+40,L"✦",22,gold,false,symbol);
             left(px+56,py+40,L"当前指引",18,white,true);
             label(px+pw-28,py+41,L"不计胜负",13,dim,false,sans,StringAlignmentFar);
-            if(tp.card<0) {
-                ring(px+pw/2,py+175,40,0x55c7a65e,1.0f);
-                label(px+pw/2,py+175,L"尚未抽牌",20,paper,true);
-                label(px+pw/2,py+247,L"等待抽取一张大阿卡纳",14,dim);
-            } else if(!tp.faceUp) {
-                ring(px+pw/2,py+175,40,0x55c7a65e,1.0f);
-                label(px+pw/2,py+175,L"牌背朝上",22,paper,true);
-                label(px+pw/2,py+247,L"已抽取，尚未翻开",14,dim);
+            if(count==1) {
+                if(tp.card<0) {
+                    ring(px+pw/2,py+175,40,0x55c7a65e,1.0f);
+                    label(px+pw/2,py+175,L"尚未抽牌",20,paper,true);
+                    label(px+pw/2,py+247,L"等待抽取一张大阿卡纳",14,dim);
+                } else if(!tp.faceUp) {
+                    ring(px+pw/2,py+175,40,0x55c7a65e,1.0f);
+                    label(px+pw/2,py+175,L"牌背朝上",22,paper,true);
+                    label(px+pw/2,py+247,L"已抽取，尚未翻开",14,dim);
+                } else {
+                    TarotCard c(tp.card);
+                    label(px+pw/2,py+130,c.name(),41,paper,true);
+                    label(px+pw/2,py+181,c.english(),13,gold,true,serif);
+                    rect({px+pw/2-38,py+210,76,30},0x2ef0cc80,15,0x80f0cc80,1.1f);
+                    label(px+pw/2,py+225,tp.reversed?L"逆位":L"正位",14,gold,true);
+                    label(px+pw/2,py+285,tp.reversed?c.reversedMotto():c.motto(),18,0xffbfd8d0);
+                }
             } else {
-                TarotCard c(tp.card);
-                label(px+pw/2,py+130,c.name(),41,paper,true);
-                label(px+pw/2,py+181,c.english(),13,gold,true,serif);
-                rect({px+pw/2-38,py+210,76,30},0x2ef0cc80,15,0x80f0cc80,1.1f);
-                label(px+pw/2,py+225,tp.reversed?L"逆位":L"正位",14,gold,true);
-                label(px+pw/2,py+285,tp.reversed?c.reversedMotto():c.motto(),18,0xffbfd8d0);
+                for(int i=0;i<3 && i<count;i++) {
+                    const TarotPlacementView& slot=hv.tarot[i];
+                    const float top=py+68+86*i;
+                    left(px+30,top+12,Text(positions[i])+L" · "+englishPositions[i],12,gold,true);
+                    const bool up=slot.card>=0 && slot.faceUp;
+                    label(px+pw-28,top+13,up?(slot.reversed?L"逆位":L"正位"):L"未翻开",12,
+                          up?gold:dim,false,sans,StringAlignmentFar);
+                    if(slot.card<0) {
+                        left(px+30,top+40,L"尚未抽牌",21,dim,true);
+                        left(px+30,top+66,L"等待抽取",13,dim);
+                    } else if(!slot.faceUp) {
+                        left(px+30,top+40,L"牌背朝上",21,dim,true);
+                        left(px+30,top+66,L"尚未翻开",13,dim);
+                    } else {
+                        TarotCard c(slot.card);
+                        left(px+30,top+40,c.name(),21,paper,true);
+                        left(px+30,top+66,slot.reversed?c.reversedMotto():c.motto(),13,0xffbfd8d0);
+                    }
+                    if(i<count-1 && i<2) line(px+28,top+84,px+pw-28,top+84,border);
+                }
             }
             line(px+28,py+360,px+pw-28,py+360,border);
             label(px+pw/2,py+383,L"解读型牌阵不统计胜平负",13,dim);
@@ -733,8 +898,17 @@ class MenuScene : public Stage {
         label(rx+rw-32,ry+41,meta,13,dim,false,sans,StringAlignmentFar);
         Text state;
         if(tarot) {
-            state=out==Playing?(tp.card<0?L"等待抽取":L"已抽牌，等待翻开"):
-                                L"最近一次：已翻开";
+            if(count==1) {
+                state=out==Playing?(tp.card<0?L"等待抽取":L"已抽牌，等待翻开"):
+                                    L"最近一次：已翻开";
+            } else {
+                const bool anyDrawn=count>0 && hv.tarot[0].card>=0;
+                int up=0;
+                for(int i=0;i<count;i++) if(hv.tarot[i].card>=0 && hv.tarot[i].faceUp) up++;
+                if(!anyDrawn) state=L"等待抽取";
+                else if(out==Playing && up<count) state=L"已翻开 "+to_wstring(up)+L" / "+to_wstring(count)+L" 张，等待翻开";
+                else state=L"最近一次：已全部翻开";
+            }
         } else {
             state=out==Playing?L"当前对局进行中":out==Won?L"最近一局：你赢了":
                   out==Draw?L"最近一局：平局":L"最近一局：对手获胜";
