@@ -2,13 +2,21 @@
 #include <windowsx.h>
 #include <random>
 #include <map>
+#include <cstdio>
 namespace ui {
+struct CardSpeedSettings {
+    int deal=2;           // 0.80x / 0.90x / 1.00x / 1.10x / 1.25x
+    int flip=2;           // 350 / 425 / 500 / 575 / 650 ms
+    bool reduceMotion=false;
+};
+static const float kDealSpeedScale[5]={0.80f,0.90f,1.00f,1.10f,1.25f};
+static const int kFlipSpeedMs[5]={350,425,500,575,650};
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
     OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,DebugMove,
-    SwitchOne=410,SwitchThree=411,TarotFocus=420
+    SwitchOne=410,SwitchThree=411,TarotFocus=420,OpenSettings=430,ToggleReduceMotion=431,ResetSettings=432
 };
-enum class Page { Main,Select,History,Table };
+enum class Page { Main,Select,History,Table,Settings };
 struct Target { Box box; int cmd; };
 struct CardHit { int index; CardVisual visual; CardPose pose; };
 struct DebugOverride { bool flipped=false; float rotation=0; };
@@ -33,10 +41,52 @@ struct DealMotion {
     unsigned long long lastTick=0;
 };
 struct DebugMenuState { bool open=false; int index=-1; float x=0,y=0; bool canFlip=false; };
+static std::string trimSetting(const std::string& s) {
+    size_t a=0,b=s.size();
+    while(a<b && (s[a]==' ' || s[a]=='\t' || s[a]=='\r' || s[a]=='\n')) ++a;
+    while(b>a && (s[b-1]==' ' || s[b-1]=='\t' || s[b-1]=='\r' || s[b-1]=='\n')) --b;
+    return s.substr(a,b-a);
+}
+static bool parseIntSetting(const std::string& s,int& out) {
+    if(s.empty()) return false;
+    size_t i=0;
+    bool neg=false;
+    if(s[0]=='+' || s[0]=='-') { neg=s[0]=='-'; i=1; }
+    if(i>=s.size()) return false;
+    long long v=0;
+    for(;i<s.size();++i) {
+        if(s[i]<'0' || s[i]>'9') return false;
+        v=v*10+(s[i]-'0');
+        if(v>1000000) return false;
+    }
+    out=int(neg?-v:v);
+    return true;
+}
+static void applySettingLine(CardSpeedSettings& speed,const std::string& raw) {
+    std::string line=trimSetting(raw);
+    if(line.empty()) return;
+    size_t eq=line.find('=');
+    if(eq==std::string::npos) return;
+    std::string key=trimSetting(line.substr(0,eq));
+    std::string value=trimSetting(line.substr(eq+1));
+    int n=0;
+    if(!parseIntSetting(value,n)) return;
+    if(key=="deal") { if(n>=0 && n<5) speed.deal=n; }
+    else if(key=="flip") { if(n>=0 && n<5) speed.flip=n; }
+    else if(key=="reduce") { if(n==0 || n==1) speed.reduceMotion=(n==1); }
+}
+static int sliderIndexFromX(float x,const Box& track) {
+    if(track.w<=0) return 0;
+    int index=int(std::floor(((x-track.x)/track.w)*4.f+0.5f));
+    return std::max(0,std::min(4,index));
+}
 struct App {
     std::mt19937 rng;
     Workshop work;
     Text file,toast;
+    CardSpeedSettings speed;
+    Text settingsPath;
+    int settingsDrag=0;
     int hot=None,dialog=None,scroll=0;
     int tarotFocus=-1;
     Page page=Page::Main;
@@ -56,7 +106,11 @@ struct App {
         wchar_t path[MAX_PATH]={};
         GetModuleFileNameW(nullptr,path,MAX_PATH);
         Text name(path);
-        file=name.substr(0,name.find_last_of(L"\\/")+1)+L"workshop.sav";
+        Text dir=name.substr(0,name.find_last_of(L"\\/")+1);
+        file=dir+L"workshop.sav";
+        settingsPath=dir+L"settings.cfg";
+        speed=CardSpeedSettings();
+        loadSettings();
         felt.reset(new Bitmap(914,666,PixelFormat32bppARGB));
         BitmapData data;
         Rect area(0,0,914,666);
@@ -71,6 +125,98 @@ struct App {
         }
         felt->UnlockBits(&data);
     }
+    void loadSettings() {
+        speed=CardSpeedSettings();
+        if(settingsPath.empty()) return;
+        FILE* in=_wfopen(settingsPath.c_str(),L"rb");
+        if(!in) return;
+        std::string data;
+        char buf[1024];
+        size_t n=0;
+        while((n=std::fread(buf,1,sizeof(buf),in))>0) {
+            data.append(buf,n);
+            if(data.size()>=65536) break;
+        }
+        std::fclose(in);
+        size_t start=0;
+        for(;;) {
+            if(start>data.size()) break;
+            size_t end=data.find('\n',start);
+            if(end==std::string::npos) end=data.size();
+            applySettingLine(speed,data.substr(start,end-start));
+            if(end>=data.size()) break;
+            start=end+1;
+        }
+    }
+    bool saveSettings() {
+        if(settingsPath.empty()) return false;
+        Text tmp=settingsPath+L".tmp";
+        std::string data="deal="+std::to_string(speed.deal)+"\n";
+        data+="flip="+std::to_string(speed.flip)+"\n";
+        data+=(speed.reduceMotion?"reduce=1\n":"reduce=0\n");
+        FILE* out=_wfopen(tmp.c_str(),L"wb");
+        if(!out) return false;
+        bool ok=std::fwrite(data.data(),1,data.size(),out)==data.size();
+        ok=std::fclose(out)==0 && ok;
+        if(ok && MoveFileExW(tmp.c_str(),settingsPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return true;
+        _wremove(tmp.c_str());
+        return false;
+    }
+    void setDealSpeedIndex(int index) {
+        index=std::max(0,std::min(4,index));
+        if(speed.deal!=index) {
+            speed.deal=index;
+            saveSettings();
+        }
+    }
+    void setFlipSpeedIndex(int index) {
+        index=std::max(0,std::min(4,index));
+        if(speed.flip!=index) {
+            speed.flip=index;
+            saveSettings();
+        }
+    }
+    void setReduceMotion(bool on) {
+        speed.reduceMotion=on;
+        saveSettings();
+    }
+    float dealSpeedFactor() const { return kDealSpeedScale[std::max(0,std::min(4,speed.deal))]; }
+    int flipSpeedMs() const { return kFlipSpeedMs[std::max(0,std::min(4,speed.flip))]; }
+    bool settingsPointerDown(int windowX,int windowY) {
+        if(page!=Page::Settings || dialog!=None || speed.reduceMotion) return false;
+        float s=scale>0?scale:1.f;
+        float lx=(windowX-dx)/s,ly=(windowY-dy)/s;
+        const auto inside=[](const Box& b,float x,float y) {
+            return x>=b.x && x<=b.x+b.w && y>=b.y && y<=b.y+b.h;
+        };
+        const Box dealTrack={520,236,360,32};
+        if(inside(dealTrack,lx,ly)) {
+            settingsDrag=1;
+            setDealSpeedIndex(sliderIndexFromX(lx,dealTrack));
+            return true;
+        }
+        const Box flipTrack={520,336,360,32};
+        if(inside(flipTrack,lx,ly)) {
+            settingsDrag=2;
+            setFlipSpeedIndex(sliderIndexFromX(lx,flipTrack));
+            return true;
+        }
+        return false;
+    }
+    void settingsPointerMove(int windowX,int windowY) {
+        (void)windowY;
+        if((settingsDrag!=1 && settingsDrag!=2) || speed.reduceMotion) return;
+        float s=scale>0?scale:1.f;
+        float lx=(windowX-dx)/s;
+        const Box track=settingsDrag==1?Box{520,236,360,32}:Box{520,336,360,32};
+        int index=sliderIndexFromX(lx,track);
+        if(settingsDrag==1) {
+            if(index!=speed.deal) setDealSpeedIndex(index);
+        } else {
+            if(index!=speed.flip) setFlipSpeedIndex(index);
+        }
+    }
+    void settingsPointerUp() { settingsDrag=0; }
     int locate(int x,int y) const {
         for(auto it=targets.rbegin();it!=targets.rend();++it)
             if(it->box.hit((x-dx)/scale,(y-dy)/scale)) return it->cmd;
@@ -113,13 +259,18 @@ struct App {
     void startDeal(HWND hwnd,float fromX,float fromY,int count,float stagger,
                    float duration=340.f,int revealThrough=-1,float flipDuration=500.f,
                    float fromScale=.86f,float fromRotation=-4.f) {
+        if(speed.reduceMotion) {
+            dealMotion.active=false;
+            return;
+        }
+        const float k=dealSpeedFactor();
         dealMotion.active=true;
         dealMotion.elapsed=0;
         dealMotion.count=count;
-        dealMotion.stagger=stagger;
-        dealMotion.duration=duration;
+        dealMotion.stagger=stagger*k;
+        dealMotion.duration=duration*k;
         dealMotion.revealThrough=revealThrough;
-        dealMotion.flipDuration=flipDuration;
+        dealMotion.flipDuration=flipDuration*float(flipSpeedMs())/500.f;
         dealMotion.fromX=fromX;
         dealMotion.fromY=fromY;
         dealMotion.fromScale=fromScale;
@@ -159,7 +310,7 @@ struct App {
             motion.fromFace=from;
             motion.toFace=!from;
             motion.elapsed=0;
-            motion.duration=500.f;
+            motion.duration=float(flipSpeedMs());
             motion.lastTick=GetTickCount64();
             motion.active=true;
         } else if(cmd==DebugRotateCW || cmd==DebugRotateCCW) {
@@ -257,6 +408,26 @@ struct App {
         if(page==Page::Main) {
             if(cmd==OpenPlay) openSelect(false);
             else if(cmd==OpenHistory) openSelect(true);
+            else if(cmd==OpenSettings) {
+                page=Page::Settings;
+                dialog=None;
+                scroll=0;
+                hot=None;
+            }
+            return;
+        }
+        if(page==Page::Settings) {
+            if(cmd==Back) {
+                page=Page::Main;
+                dialog=None;
+                scroll=0;
+                hot=None;
+            } else if(cmd==ToggleReduceMotion) setReduceMotion(!speed.reduceMotion);
+            else if(cmd==ResetSettings) {
+                setDealSpeedIndex(2);
+                setFlipSpeedIndex(2);
+                setReduceMotion(false);
+            }
             return;
         }
         if(page==Page::Select) {
@@ -336,16 +507,18 @@ struct App {
                 startDeal(hwnd,350.f,600.f,s.mode()==1?3:1,100.f,340.f,-1);
             }
             else if(cmd==TarotReveal && revealIndex>=0) {
-                motion.type=CardMotion::Flip;
-                motion.active=true;
-                motion.index=revealIndex;
-                motion.fromFace=false;
-                motion.toFace=true;
-                motion.elapsed=0;
-                motion.duration=500.f;
-                motion.lastTick=GetTickCount64();
                 tarotFocus=revealIndex;
-                if(hwnd) SetTimer(hwnd,2,16,nullptr);
+                if(!speed.reduceMotion) {
+                    motion.type=CardMotion::Flip;
+                    motion.active=true;
+                    motion.index=revealIndex;
+                    motion.fromFace=false;
+                    motion.toFace=true;
+                    motion.elapsed=0;
+                    motion.duration=float(flipSpeedMs());
+                    motion.lastTick=GetTickCount64();
+                    if(hwnd) SetTimer(hwnd,2,16,nullptr);
+                }
             }
         }
         if(!toast.empty()) SetTimer(hwnd,1,2400,nullptr);
@@ -878,7 +1051,8 @@ class MenuScene : public Stage {
         }
         button({420,326,360,66},OpenPlay,L"开始游戏",true,L"\uE768",21,16);
         button({420,412,360,66},OpenHistory,L"历史记录",false,L"\uE81C",21,16);
-        button({420,498,360,66},OpenExit,L"退出游戏",false,L"\uE8BB",21,16);
+        button({420,498,360,66},OpenSettings,L"设置",false,L"\uE713",21,16);
+        button({420,584,360,66},OpenExit,L"退出游戏",false,L"\uE8BB",21,16);
         footer(L"离线运行  ·  进度需手动保存  ·  Esc 退出");
         if(a.dialog==OpenExit) quit();
     }
@@ -890,6 +1064,54 @@ class MenuScene : public Stage {
         left(366,336,L"未手动保存的进度将不会保留。",17,paper);
         button({428,412,154,48},Close,L"取消",false);
         button({618,412,154,48},Confirm,L"退出",true);
+    }
+    void speedSlider(const Box& track,int index,bool enabled) {
+        const float cy=track.y+track.h*.5f;
+        const float x0=track.x+14.f,x1=track.x+track.w-14.f;
+        rect({track.x,cy-3,track.w,6},enabled?0x50142624:0x30142624,3);
+        index=std::max(0,std::min(4,index));
+        if(enabled && index>0) rect({x0,cy-3,(x1-x0)*float(index)/4.f,6},gold,3);
+        for(int i=0;i<5;i++) {
+            float x=x0+(x1-x0)*float(i)/4.f;
+            const bool current=i==index;
+            if(enabled) {
+                if(current) {
+                    circle(x,cy,9,0x33ffd490);
+                    circle(x,cy,5.5f,gold,0xfffff0c8);
+                } else circle(x,cy,4,0xff24413d,0xff71938a);
+            } else {
+                circle(x,cy,current?6.f:4.f,current?0xff758b84:0xff405954,0xff93a7a1);
+            }
+        }
+    }
+    void settingsPage() {
+        const bool enabled=!a.speed.reduceMotion;
+        const int deal=std::max(0,std::min(4,a.speed.deal));
+        const int flip=std::max(0,std::min(4,a.speed.flip));
+        static const wchar_t* const multipliers[]={L"0.80×",L"0.90×",L"1.00×",L"1.10×",L"1.25×"};
+        const Box dealTrack={520,236,360,32},flipTrack={520,336,360,32};
+        const Ink dead=0xff708882;
+        button({986,32,164,42},Back,L"主界面",false,L"\uE72B",15,10);
+        label(600,124,L"设置",40,paper,true);
+        label(600,162,L"SETTINGS",12,gold,true,serif);
+        left(300,252,L"发牌速度",20,white,true);
+        label(520,216,L"慢",12,enabled?dim:dead);
+        label(880,216,L"快",12,enabled?dim:dead);
+        speedSlider(dealTrack,deal,enabled);
+        label(1090,252,multipliers[deal],18,enabled?gold:dim,true);
+        left(520,286,L"同时调整每张牌的移动时长与错峰间隔",14,dim);
+        left(300,352,L"翻牌速度",20,white,true);
+        label(520,316,L"慢",12,enabled?dim:dead);
+        label(880,316,L"快",12,enabled?dim:dead);
+        speedSlider(flipTrack,flip,enabled);
+        label(1090,352,to_wstring(kFlipSpeedMs[flip])+L" ms",18,enabled?gold:dim,true);
+        left(520,386,L"影响翻开、落位翻牌与调试 Flip",14,dim);
+        left(300,452,L"减少动态效果",20,white,true);
+        button({930,434,140,36},ToggleReduceMotion,a.speed.reduceMotion?L"开":L"关",
+               a.speed.reduceMotion,L"",15,10);
+        left(520,486,L"开启后牌直接显示最终状态；调试菜单仍可预览动画",14,dim);
+        button({515,565,170,48},ResetSettings,L"恢复默认",false);
+        footer(L"更改立即生效并自动保存  ·  减少动态效果开启时滑条暂不可用");
     }
     void picker() {
         button({1014,32,134,42},Back,L"主界面",false,L"\uE72B",15,10);
@@ -1083,6 +1305,7 @@ public:
         brand();
         if(app.page==Page::Select) picker();
         else if(app.page==Page::History) history();
+        else if(app.page==Page::Settings) settingsPage();
         else root();
     }
 };
@@ -1124,15 +1347,38 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if(a.settingsDrag) {
+            a.settingsPointerMove(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
         int cmd=a.locate(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
         SetCursor(LoadCursor(nullptr,cmd==None?IDC_ARROW:IDC_HAND));
         if(cmd!=a.hot) { a.hot=cmd; InvalidateRect(hwnd,nullptr,FALSE); }
         return 0;
     }
-    case WM_LBUTTONDOWN:
-        a.run(hwnd,a.locate(GET_X_LPARAM(lp),GET_Y_LPARAM(lp)));
+    case WM_LBUTTONDOWN: {
+        int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
+        if(a.settingsPointerDown(x,y)) {
+            SetCapture(hwnd);
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
+        a.run(hwnd,a.locate(x,y));
         InvalidateRect(hwnd,nullptr,FALSE);
         UpdateWindow(hwnd);
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if(a.settingsDrag) {
+            a.settingsPointerUp();
+            ReleaseCapture();
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
+        return DefWindowProcW(hwnd,msg,wp,lp);
+    case WM_CAPTURECHANGED:
+        a.settingsPointerUp();
         return 0;
     case WM_RBUTTONUP:
         if(a.debugRightClick(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))) InvalidateRect(hwnd,nullptr,FALSE);

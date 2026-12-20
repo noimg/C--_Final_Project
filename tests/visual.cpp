@@ -60,6 +60,7 @@ static void finishDeal(App& a) {
     assert(!a.dealMotion.active);
 }
 int main() {
+    _wremove(L"settings.cfg");
     GdiplusStartupInput input;
     ULONG_PTR token;
     assert(GdiplusStartup(&token,&input,nullptr)==Ok);
@@ -335,6 +336,84 @@ int main() {
         assert(std::fabs(d.cardHits[0].pose.scale-startPose.scale)<.01f);
         d.run(nullptr,None);
         assert(!d.debugMenu.open);
+    }
+    {
+        App s;
+        s.page=Page::Main;
+        render(s,L"menu.png");
+        assert(s.speed.deal==2 && s.speed.flip==2 && !s.speed.reduceMotion);
+        click(s,OpenSettings);
+        assert(s.page==Page::Settings);
+        render(s,L"settings.png");
+
+        int dealY=int(s.dy+252*s.scale);
+        assert(s.settingsPointerDown(int(s.dx+880*s.scale),dealY));
+        assert(s.settingsDrag==1 && s.speed.deal==4);
+        s.settingsPointerMove(int(s.dx),dealY);
+        assert(s.speed.deal==0);
+        s.settingsPointerMove(int(s.dx+700*s.scale),dealY);
+        assert(s.speed.deal==2);
+        s.settingsPointerUp();
+        assert(s.settingsDrag==0);
+
+        int flipY=int(s.dy+352*s.scale);
+        assert(s.settingsPointerDown(int(s.dx+520*s.scale),flipY));
+        assert(s.settingsDrag==2 && s.speed.flip==0);
+        s.settingsPointerMove(int(s.dx+880*s.scale),flipY);
+        assert(s.speed.flip==4);
+        s.settingsPointerUp();
+        App persisted;
+        assert(persisted.speed.deal==2 && persisted.speed.flip==4 && !persisted.speed.reduceMotion);
+
+        s.setDealSpeedIndex(0);
+        s.setFlipSpeedIndex(0);
+        s.work=Workshop(42);
+        s.page=Page::Table;
+        render(s,L"blackjack-wait.png");
+        click(s,StartDeal);
+        assert(s.dealMotion.active && s.dealMotion.count==4);
+        assert(std::fabs(s.dealMotion.duration-340.f*0.80f)<.01f);
+        assert(std::fabs(s.dealMotion.stagger-95.f*0.80f)<.01f);
+        assert(std::fabs(s.dealMotion.flipDuration-350.f)<.01f);
+        finishDeal(s);
+
+        s.setReduceMotion(true);
+        s.work=Workshop(42);
+        render(s,L"blackjack-wait.png");
+        click(s,StartDeal);
+        assert(!s.dealMotion.active && !s.work.active().game().view().awaitingDeal);
+        assert(s.work.active().game().view().top.size()==2);
+        s.work.select(2);
+        render(s,L"tarot-ready.png");
+        click(s,TarotDraw);
+        assert(!s.dealMotion.active);
+        render(s,L"tarot-drawn.png");
+        click(s,TarotReveal);
+        assert(!s.motion.active && s.work.active().game().result()==Completed);
+        render(s,L"tarot-revealed.png");
+
+        s.work=Workshop(42);
+        s.work.select(2);
+        s.debugMode=true;
+        render(s,L"tarot-ready.png");
+        click(s,TarotDraw);
+        assert(!s.dealMotion.active);
+        render(s,L"tarot-drawn.png");
+        CardPose pose=s.cardHits[0].pose;
+        assert(rightClickLogical(s,pose.cx,pose.cy));
+        render(s,L"debug-menu.png");
+        click(s,DebugFlip);
+        assert(s.motion.active && s.motion.type==CardMotion::Flip && !s.dealMotion.active);
+        assert(std::fabs(s.motion.duration-350.f)<.01f);
+        s.advanceMotion(s.motion.duration);
+        assert(!s.motion.active);
+
+        s.setReduceMotion(false);
+        s.setDealSpeedIndex(2);
+        s.setFlipSpeedIndex(2);
+        App restored;
+        assert(restored.speed.deal==2 && restored.speed.flip==2 && !restored.speed.reduceMotion);
+        _wremove(L"settings.cfg");
     }
     assert(SetTimer(nullptr,0,500,closeTestWindow));
     assert(ui::launch(GetModuleHandleW(nullptr),SW_HIDE,true)==0 && closed);
