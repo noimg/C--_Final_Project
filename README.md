@@ -30,10 +30,19 @@ g++ --version
 .\build.bat
 .\test.bat
 .\visual-test.bat
+.\tarot-preview.bat
 .\CardWorkshop.exe
 ~~~
 
-build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C++ 运行库。测试会在 build 下生成临时文件，测试明细见 [测试记录](docs/TESTS.md)。源文件使用 UTF-8。
+build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C++ 运行库。测试会在 build 下生成临时文件，测试明细见 [测试记录](docs/TESTS.md)。tarot-preview.bat 会在 build 下生成塔罗牌面预览 `tarot-preview.png` 与单卡 `tarot-star.png`。源文件使用 UTF-8。
+
+## 塔罗牌面预览
+
+22 张大阿卡纳与一张牌背已经可以程序化绘制，尚未接入 `catalog()` 和玩法流程。运行 `.\tarot-preview.bat` 可重新生成全部牌面的对照图；牌面、逆位旋转、牌背和悬停/置灰接口都在 `Paint` 中，之后可由 `TarotGame` 直接调用。
+
+![塔罗牌面预览](docs/tarot-preview.png)
+
+![星星单卡](docs/tarot-star.png)
 
 ## 六步演示
 
@@ -58,21 +67,21 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 
 | 类或接口 | 文件 | 职责与所有权 |
 |---|---|---|
-| Card、Deck | src/table.h、table.cpp | Card 校验编号 0 至 51。Deck 按值拥有牌堆，抽牌移除末项，空堆抛出异常。 |
-| Game | src/table.h | 抽象基类拥有本局牌堆、双方手牌、日志及结果，提供虚析构、act 和 view。 |
-| Blackjack、Trump | src/games.cpp | 构造时完成发牌，处理合法动作、电脑策略、结算和公开视图。两者共用 Game 的手牌与胜负记录逻辑。 |
+| `Card`、`PokerCard`、`TarotCard`、`Deck<CardT>` | src/table.h、table.cpp | `Card` 是抽象卡牌接口，定义虚析构、`typeKey` 和 `name`。`PokerCard` 负责标准 52 张牌的编号、花色、点数、比大小点数和显示名；`TarotCard` 负责 0–21 号大阿卡纳的中英文名、关键词与边界校验，并提供 `majorPack()`。`Deck` 是通用类模板，按值保存传入的牌表、用种子洗牌、抽牌移除末项，空堆抛出异常。 |
+| Game、PokerGame | src/table.h | Game 保存日志及结果，提供虚析构、act 和 view。PokerGame 是标准扑克玩法的中间基类，持有 Deck<PokerCard> 与双方 PokerHand，并提供 hands 辅助函数。 |
+| Blackjack、Trump | src/games.cpp | 都派生自 PokerGame，构造时完成发牌，处理合法动作、电脑策略、结算和公开视图。两者共用 PokerGame 的牌堆、手牌与胜负记录逻辑。 |
 | Rules、catalog | src/games.cpp | 静态规则目录在首次调用时创建，保存玩法标识、名称、英文名、一句话简介、徽记、规则说明和构造函数指针。 |
 | Session | src/table.cpp | 通过 unique_ptr 独占 Game。重新发牌时销毁旧局，保留累计战绩。只记录成功操作。 |
 | Workshop | src/table.cpp | 按值拥有各玩法的 Session。管理选桌和整个存档，随应用退出销毁。 |
-| App、Stage、Scene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态。Stage 提供命中区域和按钮，MenuScene 绘制主界面、共用游戏选择页与分游戏历史页，Scene 使用 View 副本绘制牌桌。每次重绘临时创建场景，Paint 封装文字与牌面绘制。 |
+| App、Stage、Scene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态。Stage 提供命中区域和按钮，MenuScene 绘制主界面、共用游戏选择页与分游戏历史页，Scene 使用 View 副本绘制牌桌。每次重绘临时创建场景，Paint 封装文字、扑克牌与塔罗牌面绘制；`tarotCard()` 负责摆位、逆位和遮罩，`tarotFace()`、`tarotBack()` 和内嵌徽记负责 22 张大阿卡纳与牌背。 |
 
 ## 接入第三种玩法
 
 当前基座适合单副标准扑克牌、玩家对电脑的回合制游戏，支持上下两手牌、明牌区及操作按钮。新增玩法需要修改 C++ 并重新编译。多座位、自定义牌种或不同桌面布局需扩展 View 与 Scene。
 
-1. 在 src/games.cpp 内派生 Game，构造函数接受 uint32_t seed 并调用 Game(seed)。只从 deck 发牌，电脑的选择需可重放。
-2. 实现 bool act(int code)。先验证阶段、手牌归属和规则，失败立即返回 false。成功后再移牌、更新日志和结果。0 至 51 表示手牌编号，其他操作可使用 55 至 99 的空闲编号。
-3. 实现 View view() const。用 hands 隐藏对手暗牌，填写分数、状态与 buttons。点击出牌时为每张底部手牌填写对应的 canPlay。现有界面根据 trump 是否有值选择双明牌布局或普通布局。
+1. 在 src/games.cpp 内派生 Game，构造函数接受 uint32_t seed。标准扑克玩法可派生 PokerGame 并复用其 `Deck<PokerCard>`、player、cpu 和 hands 辅助函数；其他牌种派生 Game 后自行定义牌堆和手牌类型。新玩法只从自己的牌堆发牌，电脑的选择需可重放。
+2. 实现 bool act(int code)。先验证阶段、手牌归属和规则，失败立即返回 false。成功后再移牌、更新日志和结果。沿用 PokerGame 的玩法用 0 至 51 表示手牌编号，其他操作可使用 55 至 99 的空闲编号。
+3. 实现 View view() const。若从 PokerGame 派生，可用 hands 隐藏对手暗牌；填写分数、状态与 buttons。点击出牌时为每张底部手牌填写对应的 canPlay。现有界面根据 trump 是否有值选择双明牌布局或普通布局。
 4. 在 catalog() 加入唯一标识、名称、英文名、一句话简介、徽记、规则和 create<新类>。共用游戏选择页和历史记录页会按目录自动增加对应条目。为新规则添加初始化、非法操作、完整对局和恢复测试。规则或目录发生不兼容变化时递增存档版本并按需实现旧档迁移。
 
 ## 课程材料

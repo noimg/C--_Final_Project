@@ -46,7 +46,7 @@ int main(int argc,char** argv) {
         _wremove(path.c_str());
         return 0;
     }
-    Deck d(42);
+    Deck<PokerCard> d(PokerCard::standardPack(),42);
     std::set<int> ids;
     for(int i=0;i<52;i++) ids.insert(d.draw().id());
     bool empty=false;
@@ -56,12 +56,14 @@ int main(int argc,char** argv) {
     View v=bj.game().view();
     check(v.top.size()==2 && v.top[1]==-1 && v.bottom.size()==2 && v.stock==L"余牌  48",
           "02 Initial two hands and hidden card");
-    check(points({Card(0),Card(13),Card(8)})==21 && points({Card(0),Card(12),Card(9)})==21 &&
-          points({Card(0),Card(13),Card(12)})==12,"03 Soft and hard ace boundaries");
+    std::unique_ptr<Card> face(new PokerCard(0));
+    check(face->typeKey()=="poker" && face->name()==L"♠A" &&
+          points({PokerCard(0),PokerCard(13),PokerCard(8)})==21 && points({PokerCard(0),PokerCard(12),PokerCard(9)})==21 &&
+          points({PokerCard(0),PokerCard(13),PokerCard(12)})==12,"03 Soft and hard ace boundaries");
     check(!work.select(99) && unchanged(bj,-1) && unchanged(bj,999),"04 Invalid index and commands unchanged");
     check(bj.act(Stand) && bj.stats().total()==1 && bj.game().view().top[1]>=0 &&
         unchanged(bj,Hit) && unchanged(bj,Stand),"05 Stand, reveal, count once and reject after end");
-    check(beats(Card(1),Card(13),0) && !beats(Card(13),Card(1),2) && beats(Card(0),Card(12),2),
+    check(beats(PokerCard(1),PokerCard(13),0) && !beats(PokerCard(13),PokerCard(1),2) && beats(PokerCard(0),PokerCard(12),2),
           "06 Trump, off-suit, ace high");
     bool tested=false,ok=true;
     for(int seed=0;seed<300 && ok;seed++) {

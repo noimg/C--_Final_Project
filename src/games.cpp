@@ -1,18 +1,18 @@
 #include "table.h"
 #include <algorithm>
 namespace cards {
-int points(const Hand& hand) {
+int points(const PokerHand& hand) {
     int sum=0;
     bool ace=false;
-    for(Card c:hand) {
+    for(PokerCard c:hand) {
         sum+=std::min(c.rank(),10);
         ace=ace || c.rank()==1;
     }
     return sum+(ace && sum<=11 ? 10 : 0);
 }
-static Text score(const Hand& h) { return to_wstring(points(h))+L" 点"; }
+static Text score(const PokerHand& h) { return to_wstring(points(h))+L" 点"; }
 
-class Blackjack : public Game {
+class Blackjack : public PokerGame {
     void finish() {
         events.push_back(L"庄家亮出 "+cpu[1].name());
         while(points(player)<=21 && points(cpu)<17) {
@@ -24,7 +24,7 @@ class Blackjack : public Game {
         compare(points(player)>21 ? 0 : points(player),points(cpu)>21 ? 0 : points(cpu));
     }
 public:
-    explicit Blackjack(uint32_t seed) : Game(seed) {
+    explicit Blackjack(uint32_t seed) : PokerGame(seed) {
         for(int i=0;i<2;++i) {
             player.push_back(deck.draw());
             cpu.push_back(deck.draw());
@@ -64,49 +64,49 @@ public:
     }
 };
 
-bool beats(Card reply,Card lead,int trump) {
+bool beats(PokerCard reply,PokerCard lead,int trump) {
     return reply.suit()==lead.suit() ? reply.high()>lead.high() : reply.suit()==trump;
 }
-static bool legal(const Hand& hand,Card c,int suit) {
+static bool legal(const PokerHand& hand,PokerCard c,int suit) {
     if(c.suit()==suit) return true;
-    for(Card h:hand) if(h.suit()==suit) return false;
+    for(PokerCard h:hand) if(h.suit()==suit) return false;
     return true;
 }
-static int take(Hand& h,size_t index) {
+static int take(PokerHand& h,size_t index) {
     int id=h[index].id();
     h.erase(h.begin()+index);
     return id;
 }
-class Trump : public Game {
-    Card marker;
+class Trump : public PokerGame {
+    PokerCard marker;
     int mine=0, theirs=0, round=1;
     int myCard=-1, otherCard=-1;
     bool iLead=true;
     // Lowest winning reply, otherwise save high cards and trumps.
-    int cost(Card c) const {
+    int cost(PokerCard c) const {
         int value=c.high()+(c.suit()==marker.suit()?20:0);
-        if(myCard>=0 && beats(c,Card(myCard),marker.suit())) value-=50;
+        if(myCard>=0 && beats(c,PokerCard(myCard),marker.suit())) value-=50;
         return value;
     }
     void playCpu() {
         size_t best=cpu.size();
         for(size_t i=0;i<cpu.size();++i) {
-            if(myCard>=0 && !legal(cpu,cpu[i],Card(myCard).suit())) continue;
+            if(myCard>=0 && !legal(cpu,cpu[i],PokerCard(myCard).suit())) continue;
             if(best==cpu.size() || cost(cpu[i])<cost(cpu[best])) best=i;
         }
         otherCard=take(cpu,best);
-        events.push_back((myCard<0 ? L"电脑先出 " : L"电脑跟出 ")+Card(otherCard).name());
+        events.push_back((myCard<0 ? L"电脑先出 " : L"电脑跟出 ")+PokerCard(otherCard).name());
     }
-    bool allowed(Card c) const {
-        return myCard<0 && (otherCard<0 || legal(player,c,Card(otherCard).suit()));
+    bool allowed(PokerCard c) const {
+        return myCard<0 && (otherCard<0 || legal(player,c,PokerCard(otherCard).suit()));
     }
 public:
-    explicit Trump(uint32_t seed) : Game(seed),marker(deck.draw()) {
+    explicit Trump(uint32_t seed) : PokerGame(seed),marker(deck.draw()) {
         for(int i=0;i<8;++i) {
             player.push_back(deck.draw());
             cpu.push_back(deck.draw());
         }
-        std::sort(player.begin(),player.end(),[](Card a,Card b) {
+        std::sort(player.begin(),player.end(),[](PokerCard a,PokerCard b) {
             return a.suit()==b.suit()? a.high()<b.high() : a.suit()<b.suit();
         });
         events.push_back(L"翻开 "+marker.name()+L"，此花色为王牌");
@@ -126,9 +126,9 @@ public:
         while(i<player.size() && player[i].id()!=code) ++i;
         if(i==player.size() || !allowed(player[i])) return false;
         myCard=take(player,i);
-        events.push_back((iLead ? L"你先出 " : L"你跟出 ")+Card(myCard).name());
+        events.push_back((iLead ? L"你先出 " : L"你跟出 ")+PokerCard(myCard).name());
         if(iLead) playCpu();
-        Card a(myCard), b(otherCard);
+        PokerCard a(myCard), b(otherCard);
         iLead=iLead ? !beats(b,a,marker.suit()) : beats(a,b,marker.suit());
         int bonus=round==8?2:1;
         (iLead?mine:theirs)+=bonus;
@@ -151,7 +151,7 @@ public:
             v.status=iLead ? L"你赢下这一轮" : L"电脑赢下这一轮";
             if(outcome==Playing) v.buttons={{Next,L"下一轮"}};
         } else {
-            for(Card c:player) v.canPlay.push_back(allowed(c));
+            for(PokerCard c:player) v.canPlay.push_back(allowed(c));
             v.status=iLead ? L"你先出，点击一张手牌" : L"请跟花色，缺门可任出";
         }
         return v;

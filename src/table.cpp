@@ -1,41 +1,69 @@
 #include "table.h"
-#include <algorithm>
-#include <random>
 #include <sstream>
 #include <cstdio>
 #include <windows.h>
 
 namespace cards {
-Text Card::name() const {
+Text PokerCard::name() const {
     static const wchar_t* ranks[] = {L"",L"A",L"2",L"3",L"4",L"5",L"6",L"7",
                                     L"8",L"9",L"10",L"J",L"Q",L"K"};
     return Text(1,L"♠♥♦♣"[suit()]) + ranks[rank()];
 }
-Deck::Deck(uint32_t seed) {
-    for(int i=0;i<52;++i) pack_.push_back(Card(i));
-    // Explicit Fisher-Yates and rejection sampling keep replays portable.
-    std::mt19937 rng(seed);
-    for(uint32_t n=52;n>1;--n) {
-        uint32_t x;
-        do { x=rng(); } while(x < uint32_t(-n)%n);
-        std::swap(pack_[n-1],pack_[x%n]);
-    }
+std::vector<PokerCard> PokerCard::standardPack() {
+    std::vector<PokerCard> pack;
+    pack.reserve(52);
+    for(int i=0;i<52;++i) pack.emplace_back(i);
+    return pack;
 }
-Card Deck::draw() {
-    if(pack_.empty()) throw std::out_of_range("empty deck");
-    Card c=pack_.back();
-    pack_.pop_back();
-    return c;
+namespace {
+struct MajorInfo { const wchar_t* name; const wchar_t* english; const wchar_t* motto; };
+const MajorInfo majorInfo[] = {
+    {L"愚者",L"THE FOOL",L"启程 · 信任 · 自由"},
+    {L"魔术师",L"THE MAGICIAN",L"意志 · 创造 · 行动"},
+    {L"女祭司",L"THE HIGH PRIESTESS",L"直觉 · 静默 · 秘密"},
+    {L"皇后",L"THE EMPRESS",L"丰饶 · 滋养 · 美"},
+    {L"皇帝",L"THE EMPEROR",L"秩序 · 权威 · 稳固"},
+    {L"教皇",L"THE HIEROPHANT",L"传统 · 指引 · 信念"},
+    {L"恋人",L"THE LOVERS",L"爱 · 结合 · 选择"},
+    {L"战车",L"THE CHARIOT",L"前进 · 掌控 · 胜利"},
+    {L"力量",L"STRENGTH",L"勇气 · 温柔 · 自制"},
+    {L"隐者",L"THE HERMIT",L"内省 · 独行 · 智慧"},
+    {L"命运之轮",L"WHEEL OF FORTUNE",L"流转 · 机缘 · 循环"},
+    {L"正义",L"JUSTICE",L"公平 · 因果 · 权衡"},
+    {L"倒吊人",L"THE HANGED MAN",L"悬停 · 换位 · 顿悟"},
+    {L"死神",L"DEATH",L"终结 · 蜕变 · 新生"},
+    {L"节制",L"TEMPERANCE",L"平衡 · 调和 · 耐心"},
+    {L"恶魔",L"THE DEVIL",L"欲望 · 束缚 · 诱惑"},
+    {L"高塔",L"THE TOWER",L"崩塌 · 突变 · 解放"},
+    {L"星星",L"THE STAR",L"希望 · 灵感 · 指引"},
+    {L"月亮",L"THE MOON",L"潜意识 · 迷雾 · 梦境"},
+    {L"太阳",L"THE SUN",L"喜悦 · 活力 · 真理"},
+    {L"审判",L"JUDGEMENT",L"召唤 · 重生 · 领悟"},
+    {L"世界",L"THE WORLD",L"完成 · 圆满 · 融通"}
+};
+}
+TarotCard::TarotCard(int number)
+    : arcana_(TarotArcana::Major),suit_(TarotSuit::None),number_(number) {
+    if(number<0 || number>=22) throw std::out_of_range("TarotCard");
+}
+Text TarotCard::name() const { return majorInfo[number_].name; }
+Text TarotCard::english() const { return majorInfo[number_].english; }
+Text TarotCard::motto() const { return majorInfo[number_].motto; }
+std::vector<TarotCard> TarotCard::majorPack() {
+    std::vector<TarotCard> pack;
+    pack.reserve(22);
+    for(int i=0;i<22;++i) pack.emplace_back(i);
+    return pack;
 }
 void Game::compare(int mine, int theirs) {
     outcome = mine==theirs ? Draw : mine>theirs ? Won : Lost;
     events.push_back(outcome==Won ? L"你赢得了本局" : outcome==Draw ? L"本局平手" : L"对手赢得了本局");
 }
-View Game::hands(bool conceal, bool showFirst) const {
+View PokerGame::hands(bool conceal, bool showFirst) const {
     View v;
     for(size_t i=0;i<cpu.size();++i)
         v.top.push_back(!conceal || (i==0 && showFirst) ? cpu[i].id() : -1);
-    for(Card c:player) v.bottom.push_back(c.id());
+    for(const PokerCard& c:player) v.bottom.push_back(c.id());
     return v;
 }
 Session::Session(size_t i,uint32_t seed)

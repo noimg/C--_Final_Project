@@ -261,7 +261,7 @@ class Scene : public Stage {
             card(100,287,.68f,v.trump);
             label(263,335,v.banner,21,gold,true);
             label(263,365,v.hint,14,dim);
-            label(691,334,Card(v.trump).name().substr(0,1),43,gold,false,symbol);
+            label(691,334,PokerCard(v.trump).name().substr(0,1),43,gold,false,symbol);
             label(691,372,L"本局王牌",15,dim);
             for(int i=0;i<2;i++) {
                 float x=center+(i?49:-49);

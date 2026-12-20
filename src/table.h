@@ -5,30 +5,77 @@
 #include <vector>
 #include <stdexcept>
 #include <utility>
+#include <algorithm>
+#include <random>
 
 namespace cards {
 using Text = std::wstring;
 using std::to_wstring;
 
-// Standard pack, suits S H D C. Only the view may use -1 for a hidden card.
+// Common contract for every card kind. Concrete cards own their own identity and face.
 class Card {
+public:
+    virtual ~Card() {}
+    virtual std::string typeKey() const = 0;
+    virtual Text name() const = 0;
+};
+
+// Standard 52-card pack, suits S H D C. Only the view may use -1 for a hidden card.
+class PokerCard final : public Card {
     int id_;
 public:
-    explicit Card(int id) : id_(id) {
-        if (id < 0 || id >= 52) throw std::out_of_range("Card");
+    explicit PokerCard(int id) : id_(id) {
+        if (id < 0 || id >= 52) throw std::out_of_range("PokerCard");
     }
     int id() const { return id_; }
     int suit() const { return id_/13; }
     int rank() const { return id_%13 + 1; }
     int high() const { return rank() == 1 ? 14 : rank(); }
-    Text name() const;
+    std::string typeKey() const override { return "poker"; }
+    Text name() const override;
+    static std::vector<PokerCard> standardPack();
 };
-using Hand = std::vector<Card>;
-class Deck {
-    Hand pack_;
+using PokerHand = std::vector<PokerCard>;
+
+enum class TarotArcana { Major, Minor };
+enum class TarotSuit { None, Wands, Cups, Swords, Pentacles };
+
+// Major Arcana are available now; the fields leave room for the Minor Arcana.
+class TarotCard final : public Card {
+    TarotArcana arcana_;
+    TarotSuit suit_;
+    int number_;
 public:
-    explicit Deck(uint32_t seed);
-    Card draw();
+    explicit TarotCard(int number);
+    int number() const { return number_; }
+    TarotArcana arcana() const { return arcana_; }
+    TarotSuit suit() const { return suit_; }
+    std::string typeKey() const override { return "tarot"; }
+    Text name() const override;
+    Text english() const;
+    Text motto() const;
+    static std::vector<TarotCard> majorPack();
+};
+
+template<class CardT>
+class Deck {
+    std::vector<CardT> pack_;
+public:
+    Deck(std::vector<CardT> cards,uint32_t seed) : pack_(std::move(cards)) {
+        // Explicit Fisher-Yates and rejection sampling keep replays portable.
+        std::mt19937 rng(seed);
+        for(uint32_t n=uint32_t(pack_.size());n>1;--n) {
+            uint32_t x;
+            do { x=rng(); } while(x < uint32_t(-n)%n);
+            std::swap(pack_[n-1],pack_[x%n]);
+        }
+    }
+    CardT draw() {
+        if(pack_.empty()) throw std::out_of_range("empty deck");
+        CardT c=pack_.back();
+        pack_.pop_back();
+        return c;
+    }
     int size() const { return int(pack_.size()); }
 };
 
@@ -44,19 +91,24 @@ struct View {
 // Action IDs 0..51 select a card by identity. Other IDs belong to the rule set.
 class Game {
 protected:
-    Deck deck;
-    Hand player, cpu;
     std::vector<Text> events;
     Outcome outcome = Playing;
-    explicit Game(uint32_t seed) : deck(seed) {}
     void compare(int mine, int theirs);
-    View hands(bool conceal, bool showFirst) const;
 public:
     virtual ~Game() {}
     virtual bool act(int code) = 0;
     virtual View view() const = 0;
     Outcome result() const { return outcome; }
     const std::vector<Text>& log() const { return events; }
+};
+
+// Shared state for games played with the standard poker pack.
+class PokerGame : public Game {
+protected:
+    Deck<PokerCard> deck;
+    PokerHand player, cpu;
+    explicit PokerGame(uint32_t seed) : deck(PokerCard::standardPack(),seed) {}
+    View hands(bool conceal, bool showFirst) const;
 };
 using Factory = std::unique_ptr<Game>(*)(uint32_t);
 struct Rules {
@@ -66,8 +118,8 @@ struct Rules {
     Factory create;
 };
 const std::vector<Rules>& catalog();
-int points(const Hand& hand);
-bool beats(Card reply, Card lead, int trump);
+int points(const PokerHand& hand);
+bool beats(PokerCard reply, PokerCard lead, int trump);
 enum Move { Hit = 52, Stand, Next };
 
 struct Stats {
