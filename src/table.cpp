@@ -74,6 +74,7 @@ Stats Session::stats() const {
         case Won: ++s.win; break;
         case Lost: ++s.loss; break;
         case Draw: ++s.draw; break;
+        case Completed: break;
         default: break;
     }
     return s;
@@ -124,7 +125,7 @@ static uint32_t checksum(const std::string& body) {
     return hash;
 }
 std::string Workshop::snapshot() const {
-    std::string body="WORKSHOP-1 "+std::to_string(selected)+"\n";
+    std::string body="WORKSHOP-2 "+std::to_string(selected)+"\n";
     for(const auto& session:tables) body+=session.encode()+"\n";
     return body+std::to_string(checksum(body))+"\n";
 }
@@ -132,13 +133,27 @@ bool Workshop::restore(const std::string& data) {
     if(data.size()>16384) return false;
     std::istringstream in(data);
     Workshop draft(0);
+    std::string version;
+    size_t chosen=0;
     std::string line;
-    if(!(in>>line>>draft.selected) || draft.selected>=tables.size()) return false;
+    if(!(in>>version>>chosen) || chosen>=tables.size()) return false;
     std::getline(in,line);
-    for(auto& session:draft.tables)
-        if(!std::getline(in,line) || !session.restore(line)) return false;
-    // Require canonical encoding, complete legal replay and matching checksum.
-    if(draft.snapshot()!=data) return false;
+    if(version=="WORKSHOP-2") {
+        for(auto& session:draft.tables)
+            if(!std::getline(in,line) || !session.restore(line)) return false;
+        draft.selected=chosen;
+        // Require canonical encoding, complete legal replay and matching checksum.
+        if(draft.snapshot()!=data) return false;
+    } else if(version=="WORKSHOP-1") {
+        // v1 stored the two poker tables. Keep them and add a fresh tarot table.
+        if(chosen>=2) return false;
+        for(size_t i=0;i<2;i++)
+            if(!std::getline(in,line) || !draft.tables[i].restore(line)) return false;
+        std::string body="WORKSHOP-1 "+std::to_string(chosen)+"\n";
+        for(size_t i=0;i<2;i++) body+=draft.tables[i].encode()+"\n";
+        if(body+std::to_string(checksum(body))+"\n"!=data) return false;
+        draft.selected=chosen;
+    } else return false;
     *this=std::move(draft);
     return true;
 }

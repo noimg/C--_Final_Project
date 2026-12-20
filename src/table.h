@@ -79,13 +79,18 @@ public:
     int size() const { return int(pack_.size()); }
 };
 
-enum Outcome { Playing, Won, Draw, Lost };
+enum Outcome { Playing, Won, Draw, Lost, Completed };
 struct Action { int code; Text label; };
+struct TarotPlacementView {
+    int card; bool faceUp; bool reversed;
+    TarotPlacementView(int c=-1,bool up=false,bool rev=false) : card(c),faceUp(up),reversed(rev) {}
+};
 struct View {
     Text opponent, topScore, bottomScore, banner, hint, stock, status;
     std::vector<int> top, bottom;
     std::vector<bool> canPlay;
     std::vector<Action> buttons;
+    std::vector<TarotPlacementView> tarot;
     int left = -1, right = -1, trump = -1;
 };
 // Action IDs 0..51 select a card by identity. Other IDs belong to the rule set.
@@ -120,7 +125,7 @@ struct Rules {
 const std::vector<Rules>& catalog();
 int points(const PokerHand& hand);
 bool beats(PokerCard reply, PokerCard lead, int trump);
-enum Move { Hit = 52, Stand, Next };
+enum Move { Hit = 52, Stand, Next, TarotDraw = 55, TarotReveal };
 
 struct Stats {
     int win = 0, draw = 0, loss = 0;

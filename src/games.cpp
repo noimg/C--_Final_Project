@@ -158,6 +158,54 @@ public:
     }
 };
 
+class TarotGame : public Game {
+    Deck<TarotCard> deck;
+    int card_=-1;
+    bool revealed_=false;
+public:
+    explicit TarotGame(uint32_t seed) : deck(TarotCard::majorPack(),seed) {
+        events.push_back(L"22 张大阿卡纳已洗好");
+    }
+    bool act(int code) override {
+        if(outcome!=Playing) return false;
+        if(code==TarotDraw) {
+            if(card_>=0) return false;
+            TarotCard c=deck.draw();
+            card_=c.number();
+            events.push_back(L"抽出一张牌，背面朝上");
+            return true;
+        }
+        if(code==TarotReveal) {
+            if(card_<0 || revealed_) return false;
+            revealed_=true;
+            outcome=Completed;
+            TarotCard c(card_);
+            events.push_back(L"翻开 "+c.name()+L" · "+c.motto());
+            return true;
+        }
+        return false;
+    }
+    View view() const override {
+        View v;
+        v.tarot.push_back({card_,revealed_,false});
+        v.banner=L"单张指引";
+        v.stock=L"大阿卡纳  ·  22 张";
+        if(card_<0) {
+            v.status=L"静下心来";
+            v.hint=L"从 22 张大阿卡纳中抽取一张，读一读它的关键词。";
+            v.buttons={{TarotDraw,L"抽取一张"}};
+        } else if(!revealed_) {
+            v.status=L"牌已抽出";
+            v.hint=L"翻开它，看看此刻的回应。";
+            v.buttons={{TarotReveal,L"翻开"}};
+        } else {
+            v.status=L"已翻开";
+            v.hint=L"把它当作一面镜子，留意第一个念头。";
+        }
+        return v;
+    }
+};
+
 template<class T>
 static std::unique_ptr<Game> create(uint32_t seed) {
     return std::unique_ptr<Game>(new T(seed));
@@ -178,7 +226,13 @@ const std::vector<Rules>& catalog() {
           L"王牌胜非王牌，同花比大小（A 最大，2 最小）。",
           L"异花且都非王牌时先出者赢。每轮 1 分，末轮 2 分。",
           L"八轮后总分高者获胜。桌面左边是你，右边是电脑。"
-        },create<Trump>}
+        },create<Trump>},
+        {"tarot",L"塔罗指引",L"TAROT",L"抽一张大阿卡纳，收听此刻的指引",L"✦",{
+          L"22 张大阿卡纳各有星徽与三个关键词。",
+          L"点击「抽取一张」，再点击「翻开」阅读牌面。",
+          L"「再抽一张」会重新洗牌；结果可存档与重放。",
+          L"单张指引是解读型牌阵，不计胜负。"
+        },create<TarotGame>}
     };
     return list;
 }

@@ -104,4 +104,37 @@ int main(int argc,char** argv) {
         if(s.stats().total()!=1) return 1;
     }
     check(naturals && busts && ties,"11 1000 blackjack deals with naturals, busts, ties and persistent scores");
+
+    Session tarot(2,42);
+    bool tok=!tarot.game().view().tarot.empty() && tarot.game().view().tarot[0].card<0 &&
+             !tarot.game().view().tarot[0].faceUp;
+    tok=tok && unchanged(tarot,TarotReveal) && unchanged(tarot,Stand);
+    tok=tok && tarot.act(TarotDraw);
+    View drawn=tarot.game().view();
+    tok=tok && drawn.tarot.size()==1 && drawn.tarot[0].card>=0 && !drawn.tarot[0].faceUp &&
+             drawn.buttons.size()==1 && drawn.buttons[0].code==TarotReveal;
+    tok=tok && unchanged(tarot,TarotDraw) && unchanged(tarot,Stand);
+    tok=tok && tarot.act(TarotReveal) && tarot.game().result()==Completed;
+    tok=tok && tarot.game().view().tarot[0].faceUp && tarot.game().view().tarot[0].card==drawn.tarot[0].card;
+    tok=tok && unchanged(tarot,TarotReveal) && unchanged(tarot,TarotDraw) && unchanged(tarot,Next) &&
+             tarot.stats().total()==0;
+    std::string encoded=tarot.encode();
+    Session saved(2,999);
+    tok=tok && saved.restore(encoded) && saved.encode()==encoded && saved.game().result()==Completed &&
+             saved.stats().total()==0;
+    check(tok,"13 Single-card guidance: draw, reveal, reject and restore");
+
+    const std::string legacy=
+        "WORKSHOP-1 0\n"
+        "blackjack 42 0 0 0\n"
+        "trump 43 0 0 0\n"
+        "993338725\n";
+    Workshop migrated(7);
+    bool mok=migrated.restore(legacy) && migrated.snapshot().find("WORKSHOP-2 0\n")==0 &&
+             migrated.at(2).rules().key=="tarot" && migrated.at(2).game().view().tarot[0].card==-1 &&
+             migrated.at(0).encode()=="blackjack 42 0 0 0" && migrated.at(1).encode()=="trump 43 0 0 0";
+    std::string v2=migrated.snapshot();
+    Workshop reopen(9);
+    mok=mok && reopen.restore(v2) && reopen.snapshot()==v2;
+    check(mok,"14 WORKSHOP-1 save migrates to v2 with an empty tarot table");
 }

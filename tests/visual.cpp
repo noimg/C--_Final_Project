@@ -24,8 +24,10 @@ static void render(App& a,const wchar_t* file,int w=1200,int h=740) {
     Bitmap image(w,h,PixelFormat32bppARGB);
     {
         Graphics g(&image);
-        if(a.page==Page::Table) { Scene draw(a,g,w,h); }
-        else { MenuScene draw(a,g,w,h); }
+        if(a.page==Page::Table) {
+            if(a.work.active().game().view().tarot.empty()) { Scene draw(a,g,w,h); }
+            else { TarotScene draw(a,g,w,h); }
+        } else { MenuScene draw(a,g,w,h); }
     }
     CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     assert(image.Save(file,&png,nullptr)==Ok);
@@ -124,6 +126,32 @@ int main() {
         render(a,L"quit.png");
         click(a,Confirm);
         assert(a.exiting);
+    }
+    {
+        App t;
+        t.work=Workshop(42);
+        t.page=Page::Table;
+        assert(t.work.select(2));
+        render(t,L"tarot-ready.png");
+        click(t,TarotDraw);
+        assert(t.page==Page::Table && t.work.active().index()==2);
+        assert(t.work.active().game().result()==Playing);
+        render(t,L"tarot-drawn.png");
+        click(t,TarotReveal);
+        assert(t.work.active().game().result()==Completed);
+        View tv=t.work.active().game().view();
+        assert(tv.tarot.size()==1 && tv.tarot[0].card>=0 && tv.tarot[0].faceUp && !tv.tarot[0].reversed);
+        render(t,L"tarot-revealed.png");
+        t.page=Page::History;
+        t.historyGame=2;
+        render(t,L"history_tarot.png");
+        t.page=Page::Table;
+        render(t,L"tarot-revealed.png");
+        click(t,Deal);
+        assert(t.page==Page::Table && t.work.active().index()==2);
+        assert(t.work.active().game().result()==Playing);
+        assert(t.work.active().game().view().tarot[0].card==-1);
+        render(t,L"tarot-ready.png");
     }
     assert(SetTimer(nullptr,0,500,closeTestWindow));
     assert(ui::launch(GetModuleHandleW(nullptr),SW_HIDE,true)==0 && closed);
