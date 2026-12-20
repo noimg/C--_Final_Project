@@ -164,14 +164,14 @@ static std::unique_ptr<Game> create(uint32_t seed) {
 }
 const std::vector<Rules>& catalog() {
     static const std::vector<Rules> list={
-        {"blackjack",L"21 点",L"BLACKJACK",{
+        {"blackjack",L"21 点",L"BLACKJACK",L"与庄家比点数，别超过 21 点",L"21",{
           L"目标是比庄家更接近 21 点，超过 21 点即输。",
           L"J、Q、K 各算 10 点。A 自动按 1 或 11 点计算。",
           L"任一方起手 21 点立即结算，双方都是则平局。",
           L"点击「要牌」再拿一张，达到 21 点自动停牌。",
           L"停牌后庄家补至至少 17 点，未爆牌且同点则平局。"
         },create<Blackjack>},
-        {"trump",L"王牌争夺",L"TRUMP",{
+        {"trump",L"王牌争夺",L"TRUMP",L"跟花色、抢王牌，八轮定胜负",L"♠",{
           L"双方各持八张牌，左侧明牌的花色为王牌。",
           L"首轮你先出，之后由上轮赢家先出。点击手牌出牌。",
           L"有同花色必须跟，缺门可任出。暗色手牌不可出。",

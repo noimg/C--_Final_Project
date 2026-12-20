@@ -2,13 +2,20 @@
 #include <windowsx.h>
 #include <random>
 namespace ui {
-enum Cmd { None=-1,Save=100,Load,Help,Deal,Close,Confirm,Tab=200 };
+enum Cmd {
+    None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
+    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300
+};
+enum class Page { Main,Select,History,Table };
 struct Target { Box box; int cmd; };
 struct App {
     std::mt19937 rng;
     Workshop work;
     Text file,toast;
     int hot=None,dialog=None,scroll=0;
+    Page page=Page::Main;
+    bool historyMode=false,exiting=false;
+    size_t historyGame=0;
     std::vector<Target> targets;
     float scale=1,dx=0,dy=0;
     std::unique_ptr<Bitmap> felt;
@@ -36,47 +43,123 @@ struct App {
             if(it->box.hit((x-dx)/scale,(y-dy)/scale)) return it->cmd;
         return None;
     }
-    void run(HWND hwnd,int cmd) {
-        if(cmd==None) return;
-        Session& s=work.active();
+    void openSelect(bool history) {
+        historyMode=history;
+        page=Page::Select;
+        dialog=None;
+        scroll=0;
         toast.clear();
         hot=None;
+    }
+    void beginGame(size_t i) {
+        if(i>=catalog().size()) return;
+        work.select(i);
+        page=Page::Table;
+        dialog=None;
+        scroll=0;
+        toast.clear();
+        hot=None;
+    }
+    void goMain() {
+        page=Page::Main;
+        dialog=None;
+        scroll=0;
+        toast.clear();
+        hot=None;
+    }
+    void run(HWND hwnd,int cmd) {
+        if(cmd==None) return;
+        toast.clear();
+        hot=None;
+        bool confirmed=false;
         if(cmd==Confirm) {
+            confirmed=true;
             cmd=dialog;
             dialog=None;
-        } else if(cmd==Help || cmd==Load || (cmd==Deal && s.game().result()==Playing)) {
-            dialog=cmd;
+            if(cmd==OpenExit) {
+                exiting=true;
+                if(hwnd) PostMessageW(hwnd,WM_CLOSE,0,0);
+                return;
+            }
+        } else if(cmd==OpenExit) {
+            dialog=OpenExit;
             return;
         }
         if(cmd==Close) { dialog=None; return; }
-        if(cmd==Save) toast=work.save(file)?L"已保存两张牌桌":L"保存失败，请检查目录权限";
-        else if(cmd==Load) toast=work.load(file)?L"已恢复两张牌桌":L"未找到有效存档，牌局未变";
+        if(page==Page::Main) {
+            if(cmd==OpenPlay) openSelect(false);
+            else if(cmd==OpenHistory) openSelect(true);
+            return;
+        }
+        if(page==Page::Select) {
+            if(cmd==Back) {
+                page=Page::Main;
+                dialog=None;
+                scroll=0;
+                hot=None;
+            } else if(cmd>=PickGame && cmd<PickGame+int(catalog().size())) {
+                size_t i=size_t(cmd-PickGame);
+                if(historyMode) {
+                    historyGame=i;
+                    page=Page::History;
+                    dialog=None;
+                    scroll=0;
+                    hot=None;
+                } else beginGame(i);
+            }
+            return;
+        }
+        if(page==Page::History) {
+            if(cmd==Back) {
+                page=Page::Select;
+                dialog=None;
+                scroll=0;
+                hot=None;
+            } else if(cmd==Home) goMain();
+            return;
+        }
+        Session& s=work.active();
+        if(cmd==Home) { goMain(); return; }
+        if(!confirmed && (cmd==Help || cmd==Load || (cmd==Deal && s.game().result()==Playing))) {
+            dialog=cmd;
+            return;
+        }
+        if(cmd==Save) toast=work.save(file)?L"已保存牌桌进度":L"保存失败，请检查目录权限";
+        else if(cmd==Load) toast=work.load(file)?L"已恢复牌桌进度":L"未找到有效存档，牌局未变";
         else if(cmd==Deal) s.deal(rng());
-        else if(cmd>=Tab) work.select(size_t(cmd-Tab));
+        else if(cmd>=Tab && cmd<Tab+int(catalog().size())) work.select(size_t(cmd-Tab));
         else if(!s.act(cmd)) toast=L"当前不能这样出牌";
         if(!toast.empty()) SetTimer(hwnd,1,2400,nullptr);
         scroll=0;
     }
 };
-class Scene : public Paint {
+class Stage : public Paint {
+protected:
     App& a;
-    Session& session;
-    View v;
-    static constexpr int center=457;
+    explicit Stage(App& app,Graphics& graphics) : Paint(graphics),a(app) {}
     bool target(Box b,int cmd) {
         a.targets.push_back({b,cmd});
         return cmd==a.hot;
     }
-    void button(Box b,int cmd,const Text& name,bool primary,const Text& ico=L"") {
+    void button(Box b,int cmd,const Text& name,bool primary=false,const Text& ico=L"",
+                float fontSize=17,float radius=12) {
         bool hot=target(b,cmd);
         Ink fg=primary?0xff302416:white;
-        rect({b.x,b.y+3,b.w,b.h},0x28000000,12);
-        rect(b,primary?(hot?0xffffe2ac:gold):(hot?0xff30534e:0xff1c3936),12,
+        rect({b.x,b.y+(fontSize>17?4:3),b.w,b.h},0x28000000,radius);
+        rect(b,primary?(hot?0xffffe2ac:gold):(hot?0xff30534e:0xff1c3936),radius,
              primary?0xffffdfac:0x658abbb2);
         float x=b.x+b.w/2,y=b.y+b.h/2;
-        if(!ico.empty()) glyph(x-name.size()*8.7f-6,y,ico,17,fg);
-        label(x+(ico.empty()?0:14),y,name,17,fg,true);
+        float textWidth=name.size()*fontSize;
+        float gap=ico.empty()?0.f:fontSize+7.f;
+        float start=x-(textWidth+gap)/2.f;
+        if(!ico.empty()) glyph(start+fontSize*.5f,y,ico,fontSize,fg);
+        label(start+gap+textWidth*.5f,y,name,fontSize,fg,true);
     }
+};
+class Scene : public Stage {
+    Session& session;
+    View v;
+    static constexpr int center=457;
     void header() {
         rect({0,0,1200,74},0xff0c1b1c);
         line(0,73,1200,73,border);
@@ -88,9 +171,9 @@ class Scene : public Paint {
         rect({-7,-19,27,36},gold,4,0xff0c1b1c,2);
         label(6,-2,L"♠",22,dark,false,symbol);
         g.Restore(state);
-        left(82,36,L"牌桌工坊",23,paper,true);
+        left(82,36,L"桌游工坊",23,paper,true);
         line(215,24,215,50,border);
-        float width=std::min(136.f,640.f/catalog().size());
+        float width=std::min(136.f,572.f/std::max<size_t>(1,catalog().size()));
         for(size_t i=0;i<catalog().size();++i) {
             float x=234+width*i;
             bool hot=target({x,0,width,74},Tab+int(i)), active=session.index()==i;
@@ -98,12 +181,13 @@ class Scene : public Paint {
             label(x+width/2,37,catalog()[i].title,18,active?gold:hot?white:dim,true);
             if(active) rect({x+21,70,width-42,3},gold,1);
         }
-        Text names[]={L"保存",L"读档",L"规则"};
-        Text icons[]={L"\uE74E",L"\uE8E5",L"\uE897"};
-        for(int i=0;i<3;i++) {
-            float x=909+94*i;
-            bool hot=target({x,15,88,44},Save+i);
-            if(hot) rect({x,15,88,44},0x1affffff,9);
+        int cmds[]={Home,Save,Load,Help};
+        Text names[]={L"大厅",L"保存",L"读档",L"规则"};
+        Text icons[]={L"\uE80F",L"\uE74E",L"\uE8E5",L"\uE897"};
+        for(int i=0;i<4;i++) {
+            float x=830+88*i;
+            bool hot=target({x,15,82,44},cmds[i]);
+            if(hot) rect({x,15,82,44},0x1affffff,9);
             glyph(x+21,37,icons[i],17,hot?gold:dim);
             left(x+39,37,names[i],15,white);
         }
@@ -205,14 +289,14 @@ class Scene : public Paint {
             }
             button({x+196,516,172,47},Close,L"回到牌桌",true);
         } else {
-            left(x+36,y+98,a.dialog==Load?L"两张牌桌都将回到上次保存时的状态。":L"本局进度将丢失，未完成的对局不计入战绩。",17);
+            left(x+36,y+98,a.dialog==Load?L"所有牌桌都将回到上次保存时的状态。":L"本局进度将丢失，未完成的对局不计入战绩。",17);
             button({x+119,420,154,48},Close,L"取消",false);
             button({x+291,420,154,48},Confirm,L"确认",true);
         }
     }
 public:
     Scene(App& app,Graphics& graphics,int w,int h)
-        : Paint(graphics),a(app),session(a.work.active()),v(session.game().view()) {
+        : Stage(app,graphics),session(app.work.active()),v(session.game().view()) {
         a.targets.clear();
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
@@ -253,6 +337,182 @@ public:
     }
 };
 
+class MenuScene : public Stage {
+    void backdrop() {
+        g.Clear(Color(0xff091718));
+        g.DrawImage(a.felt.get(),0,0,1200,740);
+        rect({0,0,1200,740},0x30081818);
+        rect({26,26,1148,688},0,30,0x45ead194,1.5f);
+        rect({32,32,1136,676},0,26,0x18ead194);
+        for(float x:{29.f,1171.f}) diamond(x,370,5,0xadbfa877);
+    }
+    void brand() {
+        GraphicsState state=g.Save();
+        g.TranslateTransform(74,53);
+        g.RotateTransform(-16);
+        rect({-17,-17,27,37},0,4,gold,2);
+        g.RotateTransform(30);
+        rect({-8,-20,29,38},gold,4,0xff0c1b1c,2);
+        label(6,-2,L"♠",24,dark,false,symbol);
+        g.Restore(state);
+        left(116,52,L"桌游工坊",24,paper,true);
+        line(252,36,252,68,border);
+        label(272,53,L"T A B L E T O P   G A M E   W O R K S H O P",12,gold,true,serif,StringAlignmentNear);
+        label(1148,52,L"离线桌面桌游模拟器",14,dim,false,sans,StringAlignmentFar);
+    }
+    void footer(const Text& hint) {
+        label(600,694,hint,13,dim);
+    }
+    void root() {
+        label(600,166,L"桌游工坊",52,paper,true);
+        label(600,226,L"T A B L E T O P   G A M E   W O R K S H O P",16,gold,true,serif);
+        label(600,266,L"选择一张牌桌，开始你的回合",16,0xffbfd8d0);
+        for(int d:{-1,1}) {
+            line(600+d*168,302,600+d*252,302,0x70f7d592);
+            diamond(600+d*160,302,3,0xbbf7d592);
+            diamond(600+d*260,302,2,0xbbf7d592);
+        }
+        button({420,326,360,66},OpenPlay,L"开始游戏",true,L"\uE768",21,16);
+        button({420,412,360,66},OpenHistory,L"历史记录",false,L"\uE81C",21,16);
+        button({420,498,360,66},OpenExit,L"退出游戏",false,L"\uE8BB",21,16);
+        footer(L"离线运行  ·  进度需手动保存  ·  Esc 退出");
+        if(a.dialog==OpenExit) quit();
+    }
+    void quit() {
+        a.targets.clear();
+        rect({0,0,1200,740},0xad030c0e);
+        rect({330,238,540,256},0xff173331,20,0x807faba0);
+        left(366,283,L"退出桌游工坊？",23,gold,true);
+        left(366,336,L"未手动保存的进度将不会保留。",17,paper);
+        button({428,412,154,48},Close,L"取消",false);
+        button({618,412,154,48},Confirm,L"退出",true);
+    }
+    void picker() {
+        button({1014,32,134,42},Back,L"主界面",false,L"\uE72B",15,10);
+        label(600,118,L"选择游戏",36,paper,true);
+        label(600,158,L"S E L E C T   A   G A M E",12,gold,true,serif);
+        label(600,195,a.historyMode?
+              L"历史记录  ·  选择一款游戏，查看它独立保存的记录":
+              L"开始游戏  ·  选择一款游戏，进入对应牌桌",15,dim);
+        size_t n=catalog().size();
+        if(!n) {
+            label(600,370,L"暂无可用的游戏",20,dim);
+            footer(L"Esc 返回主界面");
+            return;
+        }
+        int cols=int(n<3?n:3);
+        int rows=int((n+size_t(cols)-1)/size_t(cols));
+        float gap=28.f;
+        float cw=cols==1?380.f:cols==2?360.f:300.f;
+        float ch=rows==1?322.f:210.f;
+        float top=rows==1?244.f:236.f;
+        for(size_t i=0;i<n;i++) {
+            int row=int(i)/cols,col=int(i)%cols;
+            int inRow=cols;
+            if(row==rows-1 && n%size_t(cols)) inRow=int(n%size_t(cols));
+            float total=inRow*cw+(inRow-1)*gap;
+            float x0=(1200-total)/2;
+            Box b={x0+(cw+gap)*col,top+row*(ch+18),cw,ch};
+            gameCard(b,i);
+        }
+        footer(a.historyMode?
+               L"点击卡片查看该游戏的历史记录  ·  Esc 返回主界面":
+               L"点击卡片进入牌桌  ·  Esc 返回主界面");
+    }
+    void gameCard(Box b,size_t i) {
+        const Rules& r=catalog()[i];
+        bool hot=target(b,PickGame+int(i));
+        bool compact=b.h<260;
+        float cx=b.x+b.w/2;
+        rect({b.x,b.y+5,b.w,b.h},0x30000000,20);
+        rect(b,hot?0xf01b3e38:0xe6142e2b,20,hot?0xffffd490:0x3cc1e0cf,1.4f);
+        float tile=compact?58:86;
+        rect({cx-tile/2,b.y+(compact?16:30),tile,tile},0xff0b1d1d,compact?16:22,0x78e7c17d,1.2f);
+        label(cx,b.y+(compact?45:73),r.emblem,compact?28:42,gold,false,symbol);
+        label(cx,b.y+(compact?98:148),r.title,compact?22:27,paper,true);
+        label(cx,b.y+(compact?125:183),r.english,compact?10:12,gold,true,serif);
+        label(cx,b.y+(compact?153:216),r.summary,compact?12:15,0xffbfd8d0);
+        line(b.x+(compact?24:40),b.y+(compact?177:252),b.x+b.w-(compact?24:40),b.y+(compact?177:252),0x35c1e0cf);
+        label(cx,b.y+(compact?191:287),a.historyMode?L"查看历史  →":L"进入牌桌  →",compact?13:16,hot?paper:gold,true);
+    }
+    void history() {
+        const Rules& r=catalog().at(a.historyGame);
+        const Session& s=a.work.at(a.historyGame);
+        Stats st=s.stats();
+        Outcome out=s.game().result();
+        const std::vector<Text>& log=s.game().log();
+        button({986,32,164,42},Back,L"选择游戏",false,L"\uE72B",15,10);
+        label(600,116,r.title+L"  ·  历史记录",34,paper,true);
+        label(600,156,r.english+L"  ·  HISTORY",12,gold,true,serif);
+        label(600,190,L"该游戏的累计战绩与本局操作记录独立保存",15,dim);
+
+        const float px=72,py=224,pw=338,ph=396;
+        rect({px,py+5,pw,ph},0x28000000,20);
+        rect({px,py,pw,ph},0xe6142e2b,20,0x3cc1e0cf,1.4f);
+        glyph(px+32,py+40,L"\uECA7",19,gold);
+        left(px+56,py+40,L"对局战绩",18,white,true);
+        label(px+pw-28,py+41,to_wstring(st.total())+L" 局",14,dim,false,sans,StringAlignmentFar);
+        int count[]={st.win,st.draw,st.loss};
+        Ink colors[]={0xff86dfba,white,0xffff9b8b};
+        for(int i=0;i<3;i++) {
+            float x=px+58+111*i;
+            if(i) line(x-55.5f,py+86,x-55.5f,py+130,border);
+            label(x,py+102,to_wstring(count[i]),38,colors[i],true,L"Segoe UI");
+            label(x,py+143,Text(1,L"胜平负"[i]),14,dim);
+        }
+        line(px+28,py+174,px+pw-28,py+174,border);
+        label(px+pw/2,py+204,L"胜率",14,dim);
+        int total=st.total(),rate=total?int(st.win*100.0/total+.5):0;
+        label(px+pw/2,py+250,total?to_wstring(rate)+L"%":L"—",42,gold,true,L"Segoe UI");
+        label(px+pw/2,py+292,L"按已结束的对局统计",13,dim);
+        float barW=230,bx=px+(pw-barW)/2,by=py+324;
+        rect({bx,by,barW,8},0x40000000,4);
+        if(st.win) rect({bx,by,std::max(4.f,barW*st.win/total),8},0xff86dfba,4);
+        left(px+30,py+364,L"每个游戏单独统计",13,dim);
+
+        const float rx=438,ry=224,rw=690,rh=396;
+        rect({rx,ry+5,rw,rh},0x28000000,20);
+        rect({rx,ry,rw,rh},0xe6142e2b,20,0x3cc1e0cf,1.4f);
+        glyph(rx+32,ry+40,L"\uE81C",19,gold);
+        left(rx+56,ry+40,L"本局记录",18,white,true);
+        int n=int(log.size()),take=8,start=std::max(0,n-take);
+        Text meta=n>take?L"共 "+to_wstring(n)+L" 条  ·  显示最近 "+to_wstring(take)+L" 条":
+                          L"共 "+to_wstring(n)+L" 条";
+        label(rx+rw-32,ry+41,meta,13,dim,false,sans,StringAlignmentFar);
+        Text state=out==Playing?L"当前对局进行中":out==Won?L"最近一局：你赢了":
+                   out==Draw?L"最近一局：平局":L"最近一局：对手获胜";
+        circle(rx+36,ry+80,4,out==Playing?0xff86e6b4:gold);
+        left(rx+48,ry+80,state,14,out==Playing?dim:paper);
+        line(rx+32,ry+108,rx+rw-32,ry+108,border);
+        if(!n) label(rx+rw/2,ry+245,L"暂无操作记录",16,dim);
+        int shown=std::min(n,8);
+        if(shown>1) line(rx+36,ry+140,rx+36,ry+140+30*(shown-1),border);
+        for(int k=0;k<shown;k++) {
+            int i=start+k;
+            float y=ry+140+30*k;
+            if(i==n-1) circle(rx+36,y,7,0x22ffce81);
+            circle(rx+36,y,i==n-1?4:3,i==n-1?gold:0xff63817b);
+            left(rx+54,y,log[i],14,i==n-1?paper:dim);
+        }
+        footer(L"历史记录按游戏分别保留  ·  Esc 返回选择游戏");
+    }
+public:
+    MenuScene(App& app,Graphics& graphics,int w,int h) : Stage(app,graphics) {
+        a.targets.clear();
+        a.scale=std::min(w/1200.f,h/740.f);
+        a.dx=(w-1200*a.scale)/2;
+        a.dy=(h-740*a.scale)/2;
+        g.Clear(Color(0xff091718));
+        g.TranslateTransform(a.dx,a.dy);
+        g.ScaleTransform(a.scale,a.scale);
+        backdrop();
+        brand();
+        if(app.page==Page::Select) picker();
+        else if(app.page==Page::History) history();
+        else root();
+    }
+};
+
 static App* app=nullptr;
 static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     App& a=*app;
@@ -272,7 +532,11 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             Bitmap buffer(r.right,r.bottom,PixelFormat32bppPARGB);
             {
                 Graphics graphics(&buffer);
-                Scene scene(a,graphics,r.right,r.bottom);
+                if(a.page==Page::Table) {
+                    Scene scene(a,graphics,r.right,r.bottom);
+                } else {
+                    MenuScene scene(a,graphics,r.right,r.bottom);
+                }
             }
             Graphics target(dc);
             target.DrawImage(&buffer,0,0);
@@ -292,7 +556,7 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         UpdateWindow(hwnd);
         return 0;
     case WM_MOUSEWHEEL:
-        if(a.dialog==None) {
+        if(a.page==Page::Table && a.dialog==None) {
             int limit=std::max(0,int(a.work.active().game().log().size())-8);
             a.scroll=std::max(0,std::min(limit,a.scroll+(GET_WHEEL_DELTA_WPARAM(wp)>0?1:-1)));
             InvalidateRect(hwnd,nullptr,FALSE);
@@ -301,9 +565,13 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_KEYDOWN:
         if(wp==VK_ESCAPE && a.dialog!=None) a.run(hwnd,Close);
         else if(a.dialog==None && !(lp&(1<<30))) {
-            if(wp==VK_F1) a.run(hwnd,Help);
-            if(GetKeyState(VK_CONTROL)<0 && wp=='S') a.run(hwnd,Save);
-            if(GetKeyState(VK_CONTROL)<0 && wp=='O') a.run(hwnd,Load);
+            if(a.page==Page::Main && wp==VK_ESCAPE) a.run(hwnd,OpenExit);
+            else if(a.page!=Page::Table && wp==VK_ESCAPE) a.run(hwnd,Back);
+            else if(a.page==Page::Table) {
+                if(wp==VK_F1) a.run(hwnd,Help);
+                if(GetKeyState(VK_CONTROL)<0 && wp=='S') a.run(hwnd,Save);
+                if(GetKeyState(VK_CONTROL)<0 && wp=='O') a.run(hwnd,Load);
+            }
         }
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
@@ -321,6 +589,7 @@ static int launch(HINSTANCE h,int show,bool demo=false) {
     if(demo) {
         state.work=Workshop(42);
         state.file+=L".demo";
+        state.page=Page::Table;
     }
     app=&state;
     WNDCLASSW wc={};
@@ -336,7 +605,7 @@ static int launch(HINSTANCE h,int show,bool demo=false) {
     RECT rect={0,0,LONG(1200*size),LONG(740*size)};
     AdjustWindowRect(&rect,WS_OVERLAPPEDWINDOW,FALSE);
     int w=rect.right-rect.left,hgt=rect.bottom-rect.top;
-    HWND hwnd=CreateWindowW(wc.lpszClassName,L"牌桌工坊  ·  Card Workshop",WS_OVERLAPPEDWINDOW,
+    HWND hwnd=CreateWindowW(wc.lpszClassName,L"桌游工坊  ·  Tabletop Game Workshop",WS_OVERLAPPEDWINDOW,
         (area.left+area.right-w)/2,(area.top+area.bottom-hgt)/2,w,hgt,nullptr,nullptr,h,nullptr);
     if(!hwnd) return 1;
     ShowWindow(hwnd,show);

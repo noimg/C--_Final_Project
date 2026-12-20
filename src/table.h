@@ -61,7 +61,7 @@ public:
 using Factory = std::unique_ptr<Game>(*)(uint32_t);
 struct Rules {
     std::string key;
-    Text title, english;
+    Text title, english, summary, emblem;
     std::vector<Text> help;
     Factory create;
 };
@@ -98,6 +98,7 @@ class Workshop {
 public:
     explicit Workshop(uint32_t seed);
     Session& active() { return tables[selected]; }
+    const Session& at(size_t i) const { return tables.at(i); }
     bool select(size_t index);
     std::string snapshot() const;
     bool restore(const std::string& data);

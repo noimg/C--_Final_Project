@@ -22,9 +22,24 @@ static void CALLBACK closeTestWindow(HWND,UINT,UINT_PTR timer,DWORD) {
 }
 static void render(App& a,const wchar_t* file,int w=1200,int h=740) {
     Bitmap image(w,h,PixelFormat32bppARGB);
-    { Graphics g(&image); Scene draw(a,g,w,h); }
+    {
+        Graphics g(&image);
+        if(a.page==Page::Table) { Scene draw(a,g,w,h); }
+        else { MenuScene draw(a,g,w,h); }
+    }
     CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     assert(image.Save(file,&png,nullptr)==Ok);
+}
+static void click(App& a,int cmd) {
+    for(auto it=a.targets.rbegin();it!=a.targets.rend();++it) {
+        if(it->cmd!=cmd) continue;
+        int x=int(a.dx+(it->box.x+it->box.w/2)*a.scale);
+        int y=int(a.dy+(it->box.y+it->box.h/2)*a.scale);
+        assert(a.locate(x,y)==cmd);
+        a.run(nullptr,cmd);
+        return;
+    }
+    assert(false && "click target not found");
 }
 int main() {
     GdiplusStartupInput input;
@@ -33,6 +48,7 @@ int main() {
     {
         App a;
         a.work=Workshop(42);
+        a.page=Page::Table;
         assert(a.work.save(L"example.sav"));
         render(a,L"blackjack.png");
         assert(a.locate(370,674)==Hit && a.locate(540,674)==Stand);
@@ -57,9 +73,60 @@ int main() {
         a.run(nullptr,Deal);
         a.run(nullptr,Close);
         assert(before==a.work.snapshot());
+
+        a.page=Page::Main;
+        a.dialog=None;
+        a.hot=None;
+        a.scroll=0;
+        const std::string trumpBefore=a.work.at(1).encode();
+        render(a,L"menu.png");
+        click(a,OpenExit);
+        assert(a.dialog==OpenExit && a.page==Page::Main);
+        render(a,L"quit.png");
+        assert(a.locate(20,20)==None);
+        click(a,Close);
+        assert(a.dialog==None && a.page==Page::Main);
+        render(a,L"menu.png");
+        click(a,OpenPlay);
+        assert(a.page==Page::Select && !a.historyMode);
+        render(a,L"select.png");
+        assert(a.targets.size()>=catalog().size());
+        click(a,PickGame);
+        assert(a.page==Page::Table && a.work.active().index()==0);
+        render(a,L"table_from_menu.png");
+        assert(a.work.at(1).encode()==trumpBefore);
+        click(a,Home);
+        assert(a.page==Page::Main);
+        render(a,L"menu.png");
+        click(a,OpenHistory);
+        assert(a.page==Page::Select && a.historyMode);
+        render(a,L"select_history.png");
+        click(a,PickGame+1);
+        assert(a.page==Page::History && a.historyGame==1 && a.work.active().index()==0);
+        render(a,L"history_trump.png");
+        click(a,Back);
+        assert(a.page==Page::Select && a.historyMode);
+        render(a,L"select_history.png");
+        click(a,Back);
+        assert(a.page==Page::Main);
+        render(a,L"menu.png");
+        click(a,OpenHistory);
+        render(a,L"select_history.png");
+        click(a,PickGame);
+        assert(a.page==Page::History && a.historyGame==0);
+        render(a,L"history.png");
+        click(a,Back);
+        render(a,L"select_history.png");
+        click(a,Back);
+        render(a,L"menu.png");
+        click(a,OpenExit);
+        assert(a.dialog==OpenExit);
+        render(a,L"quit.png");
+        click(a,Confirm);
+        assert(a.exiting);
     }
     assert(SetTimer(nullptr,0,500,closeTestWindow));
     assert(ui::launch(GetModuleHandleW(nullptr),SW_HIDE,true)==0 && closed);
     GdiplusShutdown(token);
-    std::cout<<"PASS  12 GUI rendering, click regions, scaling, modal and cancellation\n";
+    std::cout<<"PASS  12 GUI menu, history, rendering, click regions, scaling, modal and cancellation\n";
 }
