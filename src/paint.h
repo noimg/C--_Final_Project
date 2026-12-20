@@ -32,9 +32,11 @@ struct CardPose {
     float cx,cy,scale;
     bool hot,muted;
     float rotation,squashX;
+    float lift,sheen;
     CardPose(float cx_=0,float cy_=0,float scale_=1,bool hot_=false,bool muted_=false,
-             float rotation_=0,float squashX_=1)
-        : cx(cx_),cy(cy_),scale(scale_),hot(hot_),muted(muted_),rotation(rotation_),squashX(squashX_) {}
+             float rotation_=0,float squashX_=1,float lift_=0,float sheen_=0)
+        : cx(cx_),cy(cy_),scale(scale_),hot(hot_),muted(muted_),rotation(rotation_),squashX(squashX_),
+          lift(lift_),sheen(sheen_) {}
 };
 inline bool cardContains(const CardPose& pose,CardKind kind,float x,float y) {
     float dx=x-pose.cx,dy=y-pose.cy;
@@ -502,17 +504,67 @@ protected:
         label(125,367,c.english(),enSize,0xff8b6a32,false,serif);
         label(125,393,c.motto(),10.2f,0xff56736b);
     }
+    // Stylised flip lighting: darken toward the edge-on midpoint, then sweep a
+    // soft warm gloss across the card. These are screen-space art effects, not
+    // a physical light or a 3D camera; lift fades them in/out.
+    void cardLight(float x,float y,float w,float h,float r,float lift,float sheen) {
+        lift=std::max(0.f,std::min(1.f,lift));
+        if(lift<=.001f) return;
+        rect({x,y,w,h},(Ink(int(52.f*lift))<<24)|0x00081210,r);
+        GraphicsState state=g.Save();
+        GraphicsPath clip;
+        float d=2*r,xx=x,yy=y,ww=w,hh=h;
+        clip.AddArc(xx,yy,d,d,180.f,90.f);
+        clip.AddArc(xx+ww-d,yy,d,d,270.f,90.f);
+        clip.AddArc(xx+ww-d,yy+hh-d,d,d,0.f,90.f);
+        clip.AddArc(xx,yy+hh-d,d,d,90.f,90.f);
+        clip.CloseFigure();
+        g.SetClip(&clip,CombineModeIntersect);
+        float p=std::max(0.f,std::min(1.f,sheen));
+        float cx=x+w*(.24f+.52f*p);
+        const float widths[]={.46f,.36f,.26f,.16f,.06f};
+        const int alphas[]={5,7,9,11,13};
+        for(int i=0;i<5;i++) {
+            int alpha=int(alphas[i]*lift);
+            if(alpha<=0) continue;
+            float bw=w*widths[i];
+            rect({cx-bw/2.f,y,bw,h},(Ink(alpha)<<24)|0x00fff1d6,0);
+        }
+        g.Restore(state);
+    }
+    // Edge-on glint: only visible near the midpoint, independent of squashX.
+    void cardEdge(const CardPose& pose,CardKind kind,float alpha) {
+        if(alpha<=.001f) return;
+        alpha=std::min(1.f,alpha);
+        if(pose.muted) alpha*=.55f;
+        float h=kind==CardKind::Poker?148.f:430.f;
+        float lift=std::max(0.f,std::min(1.f,pose.lift));
+        float boom=1.f+.035f*lift;
+        GraphicsState state=g.Save();
+        g.TranslateTransform(pose.cx,pose.cy-7.f*pose.scale*lift);
+        g.RotateTransform(pose.rotation);
+        g.ScaleTransform(pose.scale*boom,pose.scale*boom);
+        float ew=1.8f/std::max(.2f,pose.scale*boom);
+        rect({-ew/2.f,-h/2.f+1.f,ew,h-2.f},(Ink(int(225.f*alpha))<<24)|0x00f2d18f,1.f);
+        g.Restore(state);
+    }
     // The only card entry point. (cx,cy) is the card box centre; the local origin
     // is the box's top-left corner. Poker is 106x148, tarot 250x430.
     void drawCard(const CardVisual& visual,const CardPose& pose) {
+        float lift=std::max(0.f,std::min(1.f,pose.lift));
+        float boom=1.f+.035f*lift;
+        float liftY=-7.f*pose.scale*lift;
         GraphicsState state=g.Save();
-        g.TranslateTransform(pose.cx,pose.cy);
+        g.TranslateTransform(pose.cx,pose.cy+liftY);
         g.RotateTransform(pose.rotation);
         float squash=std::max(.001f,std::fabs(pose.squashX));
-        g.ScaleTransform(pose.scale*squash,pose.scale);
+        g.ScaleTransform(pose.scale*boom*squash,pose.scale*boom);
         if(visual.kind==CardKind::Poker) {
             g.TranslateTransform(-53,-74);
-            for(float a:{1.f,3.f,5.f}) rect({-a,a,106+a*2,149+a},0x2002060a,10+a);
+            for(float a:{1.f,3.f,5.f}) {
+                float s=a*(1.f+.28f*lift);
+                rect({-s,s,106+s*2,149+s},0x2002060a,10+s);
+            }
             rect({0,0,106,148},paper,9,pose.hot?gold:0xffdedaca,pose.hot?4:1);
             bool showFace=visual.faceUp && visual.id>=0;
             if(showFace && visual.reversed) {
@@ -521,20 +573,27 @@ protected:
                 g.TranslateTransform(-53,-74);
             }
             if(showFace) pokerFace(PokerCard(visual.id)); else pokerBack();
+            cardLight(0,0,106,148,9,lift,pose.sheen);
             if(pose.muted) rect({0,0,106,148},0x93062421,9);
         } else {
             g.TranslateTransform(-125,-215);
-            for(float a:{2.f,5.f,8.f}) rect({1.5f-a,1.5f-a,247+a*2,427+a*2},0x2002060a,18+a);
+            for(float a:{2.f,5.f,8.f}) {
+                float s=a*(1.f+.22f*lift);
+                rect({1.5f-s,1.5f-s,247+s*2,427+s*2},0x2002060a,18+s);
+            }
             if(visual.faceUp && visual.reversed) {
                 g.TranslateTransform(125,215);
                 g.RotateTransform(180);
                 g.TranslateTransform(-125,-215);
             }
             if(visual.faceUp) tarotFace(TarotCard(visual.id)); else tarotBack();
+            cardLight(1.5f,1.5f,247,427,15,lift,pose.sheen);
             if(pose.hot) rect({1.5f,1.5f,247,427},0,15,tarotGold,3.2f);
             if(pose.muted) rect({1.5f,1.5f,247,427},0x93062421,15);
         }
         g.Restore(state);
+        float edge=std::max(0.f,std::min(1.f,(.22f-squash)/.18f));
+        cardEdge(pose,visual.kind,edge);
     }
 };
 }

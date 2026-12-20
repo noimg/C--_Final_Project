@@ -43,5 +43,6 @@
 - 运行 `.\test.bat` 检查游戏规则、跨进程读档、界面和塔罗牌面。测试截图与示例存档生成在 `build` 目录，详见[测试记录](docs/TESTS.md)。
 - 运行 `.\CardWorkshop.exe --demo` 以固定起手牌进入 21 点。演示模式使用独立存档 `workshop.sav.demo`，重新发牌时会洗牌。
 - 运行 `.\debug.bat` 后，可右键翻转或旋转卡牌来检查动画，操作仅影响显示。
+- 翻牌假光在 35% / 50% / 65% 三阶段的调整前后对比见[翻牌假光调整记录](docs/FLIP.md)。
 
 [项目需求](requirements.md) · [英文架构演示稿及讲者备注](docs/Demo.pptx) · [AI 使用与来源记录](docs/SOURCES.md)

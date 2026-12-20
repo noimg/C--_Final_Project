@@ -237,9 +237,15 @@ int main() {
         click(d,DebugFlip);
         assert(d.motion.active && d.motion.type==CardMotion::Flip && d.motion.index==0);
         assert(!d.motion.fromFace && d.motion.toFace);
-        d.advanceMotion(d.motion.duration*0.5f);
+        d.advanceMotion(d.motion.duration*0.35f);
+        assert(d.motion.active);
+        render(d,L"debug-flip-35.png");
+        d.advanceMotion(d.motion.duration*0.15f);
         assert(d.motion.active);
         render(d,L"debug-flip-mid.png");
+        d.advanceMotion(d.motion.duration*0.15f);
+        assert(d.motion.active);
+        render(d,L"debug-flip-65.png");
         d.advanceMotion(d.motion.duration);
         assert(!d.motion.active);
         render(d,L"debug-flipped.png");
@@ -249,7 +255,7 @@ int main() {
         assert(rightClickLogical(d,d.cardHits[0].pose.cx,d.cardHits[0].pose.cy));
         assert(d.debugMenu.open);
         render(d,L"debug-menu.png");
-        click(d,DebugRotate);
+        click(d,DebugRotateCW);
         assert(d.motion.active && d.motion.type==CardMotion::Rotate && d.motion.index==0);
         d.advanceMotion(d.motion.duration*0.5f);
         assert(d.motion.active);
@@ -262,6 +268,16 @@ int main() {
         assert(!d.debugMenu.open);
         assert(rightClickLogical(d,startPose.cx,startPose.cy));
         assert(d.debugMenu.open && d.debugMenu.index==0);
+        render(d,L"debug-menu.png");
+        click(d,DebugRotateCCW);
+        assert(d.motion.active && d.motion.type==CardMotion::Rotate && d.motion.index==0);
+        assert(d.motion.toAngle<d.motion.fromAngle);
+        d.advanceMotion(d.motion.duration);
+        assert(!d.motion.active);
+        render(d,L"debug-flipped.png");
+        assert(std::fabs(d.cardHits[0].pose.rotation)<.01f);
+        assert(rightClickLogical(d,startPose.cx+100.f,startPose.cy+200.f));
+        assert(d.debugMenu.open);
         d.run(nullptr,None);
         assert(!d.debugMenu.open);
     }

@@ -5,7 +5,7 @@
 namespace ui {
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
-    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotate,
+    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,
     SwitchOne=410,SwitchThree=411,TarotFocus=420
 };
 enum class Page { Main,Select,History,Table };
@@ -98,7 +98,7 @@ struct App {
     void debugAction(HWND hwnd,int cmd) {
         debugMenu.open=false;
         if(!debugMode || motion.active) return;
-        if(cmd!=DebugFlip && cmd!=DebugRotate) return;
+        if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW) return;
         const CardHit* hit=nullptr;
         for(const auto& h:cardHits) if(h.index==debugMenu.index) { hit=&h; break; }
         if(!hit) return;
@@ -112,16 +112,17 @@ struct App {
             motion.fromFace=from;
             motion.toFace=!from;
             motion.elapsed=0;
-            motion.duration=420.f;
+            motion.duration=500.f;
             motion.lastTick=GetTickCount64();
             motion.active=true;
         } else {
+            float turn=cmd==DebugRotateCW?90.f:-90.f;
             float from=hit->pose.rotation;
-            ov.rotation+=90.f;
+            ov.rotation+=turn;
             motion.type=CardMotion::Rotate;
             motion.index=hit->index;
             motion.fromAngle=from;
-            motion.toAngle=from+90.f;
+            motion.toAngle=from+turn;
             motion.elapsed=0;
             motion.duration=260.f;
             motion.lastTick=GetTickCount64();
@@ -158,7 +159,7 @@ struct App {
             if(debugMenu.open) closeDebugMenu();
             return;
         }
-        if(cmd==DebugFlip || cmd==DebugRotate) { debugAction(hwnd,cmd); return; }
+        if(cmd==DebugFlip || cmd==DebugRotateCW || cmd==DebugRotateCCW) { debugAction(hwnd,cmd); return; }
         if(cmd>=TarotFocus && cmd<=TarotFocus+2) {
             if(page==Page::Table) tarotFocus=cmd-TarotFocus;
             return;
@@ -262,7 +263,7 @@ struct App {
                 motion.fromFace=false;
                 motion.toFace=true;
                 motion.elapsed=0;
-                motion.duration=420.f;
+                motion.duration=500.f;
                 motion.lastTick=GetTickCount64();
                 tarotFocus=revealIndex;
                 if(hwnd) SetTimer(hwnd,2,16,nullptr);
@@ -295,7 +296,10 @@ protected:
             float e=t<.5f?4*t*t*t:1-std::pow(-2*t+2,3)/2;
             if(a.motion.type==CardMotion::Flip) {
                 visual.faceUp=t<.5f?a.motion.fromFace:a.motion.toFace;
-                pose.squashX*=std::max(.025f,std::fabs(std::cos(e*3.14159265f)));
+                float angle=e*3.14159265f;
+                pose.squashX*=std::max(.012f,std::fabs(std::cos(angle)));
+                pose.lift=std::sin(angle);
+                pose.sheen=e;
             } else {
                 pose.rotation=a.motion.fromAngle+(a.motion.toAngle-a.motion.fromAngle)*e;
             }
@@ -383,7 +387,7 @@ protected:
     void debugPopup() {
         if(!a.debugMenu.open) return;
         a.targets.clear();
-        const float pw=224,ph=136;
+        const float pw=224,ph=174;
         float px=std::max(8.f,std::min(1200.f-pw-8.f,a.debugMenu.x+10.f));
         float py=std::max(84.f,std::min(740.f-ph-8.f,a.debugMenu.y+10.f));
         rect({px,py+5,pw,ph},0x40000000,16);
@@ -392,14 +396,15 @@ protected:
         diamond(px+27,py+27,4.5f,gold);
         left(px+50,py+27,L"卡牌调试",17,paper,true);
         line(px+16,py+46,px+pw-16,py+46,border);
-        Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30};
+        Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30},b3={px+14,py+130,pw-28,30};
         if(a.debugMenu.canFlip) button(b1,DebugFlip,L"Flip  翻牌",false,L"",15,10);
         else {
             rect({b1.x,b1.y+3,b1.w,b1.h},0x18000000,10);
             rect(b1,0xc0142b28,10,0x357f9c93);
             label(b1.x+b1.w/2,b1.y+b1.h/2,L"Flip  翻牌",15,0x778fa9a2,true);
         }
-        button(b2,DebugRotate,L"旋转  90°",false,L"",15,10);
+        button(b2,DebugRotateCW,L"顺时针旋转 90°",false,L"",15,10);
+        button(b3,DebugRotateCCW,L"逆时针旋转 90°",false,L"",15,10);
     }
 };
 class Scene : public Stage {
