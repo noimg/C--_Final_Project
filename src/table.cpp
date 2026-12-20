@@ -137,11 +137,14 @@ static uint32_t checksum(const std::string& body) {
     return hash;
 }
 std::string Workshop::snapshot() const {
-    std::string body="WORKSHOP-3 "+std::to_string(selected)+"\n";
+    std::string body="WORKSHOP-4 "+std::to_string(selected)+"\n";
     for(const auto& session:tables) body+=session.encode()+"\n";
     return body+std::to_string(checksum(body))+"\n";
 }
-static bool upgradeLegacyLine(const std::string& line,std::string& upgraded) {
+// Upgrade the mode-less v2/v1 line format. When upgrading a poker table, the
+// old constructor dealt immediately, so record that implicit deal as the
+// explicit StartDeal move at the front of the replay list.
+static bool upgradeLegacyLine(const std::string& line,std::string& upgraded,bool dealOnStart) {
     std::istringstream in(line);
     std::string key;
     uint32_t seed;
@@ -151,6 +154,30 @@ static bool upgradeLegacyLine(const std::string& line,std::string& upgraded) {
     std::ostringstream legacy;
     out<<key<<' '<<seed<<" 0 "<<s.win<<' '<<s.draw<<' '<<s.loss;
     legacy<<key<<' '<<seed<<' '<<s.win<<' '<<s.draw<<' '<<s.loss;
+    if(dealOnStart) out<<' '<<int(StartDeal);
+    int code;
+    while(in>>code) {
+        out<<' '<<code;
+        legacy<<' '<<code;
+    }
+    if(!in.eof() || legacy.str()!=line) return false;
+    upgraded=out.str();
+    return true;
+}
+// v3 already stored a mode, so only the implicit first deal of the two poker
+// tables has to be recorded. Require the exact old canonical encoding.
+static bool upgradeV3Line(const std::string& line,std::string& upgraded,bool dealOnStart) {
+    std::istringstream in(line);
+    std::string key;
+    uint32_t seed;
+    int mode;
+    Stats s;
+    if(!(in>>key>>seed>>mode>>s.win>>s.draw>>s.loss)) return false;
+    std::ostringstream out;
+    std::ostringstream legacy;
+    out<<key<<' '<<seed<<' '<<mode<<' '<<s.win<<' '<<s.draw<<' '<<s.loss;
+    legacy<<key<<' '<<seed<<' '<<mode<<' '<<s.win<<' '<<s.draw<<' '<<s.loss;
+    if(dealOnStart) out<<' '<<int(StartDeal);
     int code;
     while(in>>code) {
         out<<' '<<code;
@@ -169,21 +196,35 @@ bool Workshop::restore(const std::string& data) {
     std::string line;
     if(!(in>>version>>chosen) || chosen>=tables.size()) return false;
     std::getline(in,line);
-    if(version=="WORKSHOP-3") {
+    if(version=="WORKSHOP-4") {
         for(auto& session:draft.tables)
             if(!std::getline(in,line) || !session.restore(line)) return false;
         draft.selected=chosen;
         // Require canonical encoding, complete legal replay and matching checksum.
         if(draft.snapshot()!=data) return false;
+    } else if(version=="WORKSHOP-3") {
+        // v3 had no StartDeal: its two poker constructors dealt immediately.
+        // Record that deal at the front of their move lists and leave the
+        // third (tarot) line untouched. Verify the old checksum and exact old
+        // encoding before replacing the current workspace.
+        std::string body="WORKSHOP-3 "+std::to_string(chosen)+"\n";
+        for(size_t i=0;i<draft.tables.size();++i) {
+            std::string oldLine,newLine;
+            if(!std::getline(in,oldLine) || !upgradeV3Line(oldLine,newLine,i<2) ||
+               !draft.tables[i].restore(newLine)) return false;
+            body+=oldLine+"\n";
+        }
+        if(body+std::to_string(checksum(body))+"\n"!=data) return false;
+        draft.selected=chosen;
     } else if(version=="WORKSHOP-2") {
         // v2 had no spread mode. Every old table becomes a single-card (mode 0)
         // table; verify the old checksum and exact legacy encoding before
         // replacing the current workspace.
         std::string body="WORKSHOP-2 "+std::to_string(chosen)+"\n";
-        for(auto& session:draft.tables) {
+        for(size_t i=0;i<draft.tables.size();++i) {
             std::string oldLine,newLine;
-            if(!std::getline(in,oldLine) || !upgradeLegacyLine(oldLine,newLine) ||
-               !session.restore(newLine)) return false;
+            if(!std::getline(in,oldLine) || !upgradeLegacyLine(oldLine,newLine,i<2) ||
+               !draft.tables[i].restore(newLine)) return false;
             body+=oldLine+"\n";
         }
         if(body+std::to_string(checksum(body))+"\n"!=data) return false;
@@ -195,7 +236,7 @@ bool Workshop::restore(const std::string& data) {
         std::string body="WORKSHOP-1 "+std::to_string(chosen)+"\n";
         for(size_t i=0;i<2;i++) {
             std::string oldLine,newLine;
-            if(!std::getline(in,oldLine) || !upgradeLegacyLine(oldLine,newLine) ||
+            if(!std::getline(in,oldLine) || !upgradeLegacyLine(oldLine,newLine,true) ||
                !draft.tables[i].restore(newLine)) return false;
             body+=oldLine+"\n";
         }

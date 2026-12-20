@@ -46,6 +46,19 @@ static void click(App& a,int cmd) {
 static bool rightClickLogical(App& a,float x,float y) {
     return a.debugRightClick(int(a.dx+x*a.scale),int(a.dy+y*a.scale));
 }
+static float dealTotal(const App& a) {
+    float total=a.dealMotion.duration+(a.dealMotion.count>0?a.dealMotion.stagger*(a.dealMotion.count-1):0.f);
+    if(a.dealMotion.revealThrough>=0) {
+        float reveal=a.dealMotion.duration+a.dealMotion.stagger*a.dealMotion.revealThrough+a.dealMotion.flipDuration;
+        if(reveal>total) total=reveal;
+    }
+    return total;
+}
+static void finishDeal(App& a) {
+    if(!a.dealMotion.active) return;
+    a.advanceDeal(dealTotal(a));
+    assert(!a.dealMotion.active);
+}
 int main() {
     GdiplusStartupInput input;
     ULONG_PTR token;
@@ -54,7 +67,15 @@ int main() {
         App a;
         a.work=Workshop(42);
         a.page=Page::Table;
+        render(a,L"blackjack-wait.png");
+        assert(a.work.active().game().view().awaitingDeal);
         assert(a.work.save(L"example.sav"));
+        click(a,StartDeal);
+        assert(a.dealMotion.active && a.dealMotion.count==4);
+        a.advanceDeal(dealTotal(a)*0.4f);
+        assert(a.dealMotion.active);
+        render(a,L"blackjack-deal-mid.png");
+        finishDeal(a);
         render(a,L"blackjack.png");
         assert(a.locate(370,674)==Hit && a.locate(540,674)==Stand);
         a.run(nullptr,a.locate(540,674));
@@ -62,6 +83,14 @@ int main() {
         assert(a.work.active().stats().total()==1);
         a.run(nullptr,a.locate(430,35));
         assert(a.work.active().index()==1);
+        render(a,L"trump-wait.png");
+        assert(a.work.active().game().view().awaitingDeal);
+        click(a,StartDeal);
+        assert(a.dealMotion.active && a.dealMotion.count==17);
+        a.advanceDeal(dealTotal(a)*0.4f);
+        assert(a.dealMotion.active);
+        render(a,L"trump-deal-mid.png");
+        finishDeal(a);
         render(a,L"trump.png");
         int first=a.locate(97,490);
         assert(first==a.work.active().game().view().bottom.front());
@@ -139,6 +168,11 @@ int main() {
         click(t,TarotDraw);
         assert(t.page==Page::Table && t.work.active().index()==2);
         assert(t.work.active().game().result()==Playing);
+        assert(t.dealMotion.active && t.dealMotion.count==1 && t.dealMotion.fromX==350.f);
+        t.advanceDeal(t.dealMotion.duration*0.35f);
+        assert(t.dealMotion.active);
+        render(t,L"tarot-deal-mid.png");
+        finishDeal(t);
         render(t,L"tarot-drawn.png");
         click(t,TarotReveal);
         assert(t.work.active().game().result()==Completed);
@@ -180,6 +214,11 @@ int main() {
         assert(distinct);
         for(const auto& slot:v.tarot) assert(slot.card>=0 && !slot.faceUp && !slot.reversed);
         assert(v.buttons.size()==1 && v.buttons[0].code==TarotReveal && v.buttons[0].label==L"翻开下一张");
+        assert(f.dealMotion.active && f.dealMotion.count==3 && f.dealMotion.stagger>0.f);
+        f.advanceDeal(f.dealMotion.duration*0.35f);
+        assert(f.dealMotion.active);
+        render(f,L"tarot3-deal-mid.png");
+        finishDeal(f);
         render(f,L"tarot3-drawn.png");
         for(int i=0;i<3;i++) {
             click(f,TarotReveal);
@@ -211,6 +250,7 @@ int main() {
         assert(v.tarot.size()==3 && v.tarot[0].card==-1 && v.tarot[1].card==-1 && v.tarot[2].card==-1);
         render(f,L"tarot3-ready.png");
         click(f,TarotDraw);
+        finishDeal(f);
         render(f,L"tarot3-drawn.png");
         click(f,SwitchOne);
         assert(f.dialog==SwitchOne && f.work.active().mode()==1);
@@ -228,6 +268,8 @@ int main() {
         render(d,L"tarot-ready.png");
         assert(d.cardHits.empty());
         click(d,TarotDraw);
+        assert(d.dealMotion.active && d.dealMotion.count==1);
+        finishDeal(d);
         render(d,L"tarot-drawn.png");
         assert(d.cardHits.size()==1 && d.cardHits[0].index==0);
         CardPose startPose=d.cardHits[0].pose;

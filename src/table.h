@@ -93,6 +93,7 @@ struct View {
     std::vector<Action> buttons;
     std::vector<TarotPlacementView> tarot;
     int left = -1, right = -1, trump = -1;
+    bool awaitingDeal = false;
 };
 // Action IDs 0..51 select a card by identity. Other IDs belong to the rule set.
 class Game {
@@ -127,7 +128,7 @@ struct Rules {
 const std::vector<Rules>& catalog();
 int points(const PokerHand& hand);
 bool beats(PokerCard reply, PokerCard lead, int trump);
-enum Move { Hit = 52, Stand, Next, TarotDraw = 55, TarotReveal };
+enum Move { Hit = 52, Stand, Next, TarotDraw = 55, TarotReveal, StartDeal = 57 };
 
 struct Stats {
     int win = 0, draw = 0, loss = 0;

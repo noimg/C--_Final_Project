@@ -23,6 +23,15 @@ struct CardMotion {
     float elapsed=0,duration=1;
     unsigned long long lastTick=0;
 };
+struct DealMotion {
+    bool active=false;
+    float elapsed=0,duration=340.f,stagger=95.f;
+    float flipDuration=500.f;
+    int count=0;
+    int revealThrough=-1;
+    float fromX=100,fromY=337,fromScale=.86f,fromRotation=-4.f;
+    unsigned long long lastTick=0;
+};
 struct DebugMenuState { bool open=false; int index=-1; float x=0,y=0; bool canFlip=false; };
 struct App {
     std::mt19937 rng;
@@ -40,6 +49,7 @@ struct App {
     std::map<int,DebugOverride> debugOverrides;
     DebugMenuState debugMenu;
     CardMotion motion;
+    DealMotion dealMotion;
     float scale=1,dx=0,dy=0;
     std::unique_ptr<Bitmap> felt;
     App() : rng(unsigned(GetTickCount()^GetCurrentProcessId()^GetMessageTime())),work(rng()) {
@@ -81,8 +91,44 @@ struct App {
         motion.lastTick=now;
         advanceMotion(float(dt));
     }
+    void advanceDeal(float ms) {
+        if(!dealMotion.active) return;
+        dealMotion.elapsed+=ms;
+        float total=dealMotion.duration+dealMotion.stagger*float(std::max(0,dealMotion.count-1));
+        if(dealMotion.revealThrough>=0) {
+            float revealEnd=dealMotion.duration+dealMotion.stagger*float(dealMotion.revealThrough)+dealMotion.flipDuration;
+            total=std::max(total,revealEnd);
+        }
+        if(dealMotion.elapsed>=total) {
+            dealMotion.elapsed=total;
+            dealMotion.active=false;
+        }
+    }
+    void tickDeal(unsigned long long now) {
+        if(!dealMotion.active) return;
+        unsigned long long dt=now>=dealMotion.lastTick?now-dealMotion.lastTick:0;
+        dealMotion.lastTick=now;
+        advanceDeal(float(dt));
+    }
+    void startDeal(HWND hwnd,float fromX,float fromY,int count,float stagger,
+                   float duration=340.f,int revealThrough=-1,float flipDuration=500.f,
+                   float fromScale=.86f,float fromRotation=-4.f) {
+        dealMotion.active=true;
+        dealMotion.elapsed=0;
+        dealMotion.count=count;
+        dealMotion.stagger=stagger;
+        dealMotion.duration=duration;
+        dealMotion.revealThrough=revealThrough;
+        dealMotion.flipDuration=flipDuration;
+        dealMotion.fromX=fromX;
+        dealMotion.fromY=fromY;
+        dealMotion.fromScale=fromScale;
+        dealMotion.fromRotation=fromRotation;
+        dealMotion.lastTick=GetTickCount64();
+        if(hwnd) SetTimer(hwnd,2,16,nullptr);
+    }
     bool debugRightClick(int windowX,int windowY) {
-        if(!debugMode || page!=Page::Table || dialog!=None || motion.active) return false;
+        if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active) return false;
         float lx=(windowX-dx)/scale,ly=(windowY-dy)/scale;
         for(auto it=cardHits.rbegin();it!=cardHits.rend();++it)
             if(cardContains(it->pose,it->visual.kind,lx,ly)) {
@@ -98,7 +144,7 @@ struct App {
     }
     void debugAction(HWND hwnd,int cmd) {
         debugMenu.open=false;
-        if(!debugMode || motion.active) return;
+        if(!debugMode || motion.active || dealMotion.active) return;
         if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW && cmd!=DebugMove) return;
         const CardHit* hit=nullptr;
         for(const auto& h:cardHits) if(h.index==debugMenu.index) { hit=&h; break; }
@@ -187,6 +233,10 @@ struct App {
             motion.active=false;
             if(hwnd) KillTimer(hwnd,2);
         }
+        if(dealMotion.active) {
+            dealMotion.active=false;
+            if(hwnd) KillTimer(hwnd,2);
+        }
         toast.clear();
         hot=None;
         bool confirmed=false;
@@ -261,7 +311,14 @@ struct App {
             toast=ok?L"已恢复牌桌进度":L"未找到有效存档，牌局未变";
             if(ok) tarotFocus=-1;
         }
-        else if(cmd==Deal) { s.deal(rng()); tarotFocus=-1; }
+        else if(cmd==Deal) {
+            s.deal(rng());
+            tarotFocus=-1;
+            if(s.index()<2 && s.act(StartDeal)) {
+                if(s.index()==0) startDeal(hwnd,100.f,342.f,4,95.f,340.f,2);
+                else startDeal(hwnd,100.f,340.f,17,80.f,320.f,15);
+            }
+        }
         else if(cmd>=Tab && cmd<Tab+int(catalog().size())) work.select(size_t(cmd-Tab));
         else {
             int revealIndex=-1;
@@ -271,6 +328,13 @@ struct App {
                     if(sv.tarot[i].card>=0 && !sv.tarot[i].faceUp) { revealIndex=int(i); break; }
             }
             if(!s.act(cmd)) toast=L"当前不能这样出牌";
+            else if(cmd==StartDeal) {
+                if(s.index()==0) startDeal(hwnd,100.f,342.f,4,95.f,340.f,2);
+                else if(s.index()==1) startDeal(hwnd,100.f,340.f,17,80.f,320.f,15);
+            }
+            else if(cmd==TarotDraw) {
+                startDeal(hwnd,350.f,600.f,s.mode()==1?3:1,100.f,340.f,-1);
+            }
             else if(cmd==TarotReveal && revealIndex>=0) {
                 motion.type=CardMotion::Flip;
                 motion.active=true;
@@ -295,8 +359,10 @@ protected:
         a.cardHits.clear();
         a.cardSequence=0;
     }
-    void sceneCard(const CardVisual& base,const CardPose& basePose) {
+    void sceneCard(const CardVisual& base,const CardPose& basePose,int dealOrder=-1) {
         int idx=a.cardSequence++;
+        if(a.dealMotion.active && dealOrder>=0 &&
+           a.dealMotion.elapsed<a.dealMotion.stagger*float(dealOrder)) return;
         CardVisual visual=base;
         CardPose pose=basePose;
         if(a.debugMode) {
@@ -325,11 +391,36 @@ protected:
                 pose.rotation+=a.motion.fromRotation*(1.f-out);
             }
         }
+        if(a.dealMotion.active && dealOrder>=0) {
+            float start=a.dealMotion.stagger*float(dealOrder);
+            float t=std::max(0.f,std::min(1.f,
+                (a.dealMotion.elapsed-start)/a.dealMotion.duration));
+            float k=1.f-t;
+            float out=1.f-k*k*k;
+            float off=1.f-out;
+            pose.cx=basePose.cx+(a.dealMotion.fromX-basePose.cx)*off;
+            pose.cy=basePose.cy+(a.dealMotion.fromY-basePose.cy)*off;
+            pose.scale=basePose.scale*(a.dealMotion.fromScale+(1.f-a.dealMotion.fromScale)*out);
+            pose.rotation+=a.dealMotion.fromRotation*off;
+            // Every dealt card travels face-down. After it lands, a card whose
+            // final state is face-up turns over in place with the same flip gloss.
+            visual.faceUp=false;
+            float since=a.dealMotion.elapsed-start-a.dealMotion.duration;
+            if(base.faceUp && since>0.f) {
+                float ft=std::min(1.f,since/a.dealMotion.flipDuration);
+                float fe=ft<.5f?4*ft*ft*ft:1-std::pow(-2*ft+2,3)/2;
+                float angle=fe*3.14159265f;
+                visual.faceUp=ft>=.5f;
+                pose.squashX*=std::max(.012f,std::fabs(std::cos(angle)));
+                pose.lift=std::sin(angle);
+                pose.sheen=fe;
+            }
+        }
         Paint::drawCard(visual,pose);
         if(a.debugMode) a.cardHits.push_back(CardHit{idx,visual,pose});
     }
     bool target(Box b,int cmd) {
-        if(a.motion.active) return false;
+        if(a.motion.active || a.dealMotion.active) return false;
         a.targets.push_back({b,cmd});
         return cmd==a.hot;
     }
@@ -433,9 +524,9 @@ class Scene : public Stage {
     Session& session;
     View v;
     static constexpr int center=457;
-    void poker(float cx,float topY,float scale,int id,bool muted=false,bool hot=false) {
+    void poker(float cx,float topY,float scale,int id,bool muted=false,bool hot=false,int dealOrder=-1) {
         sceneCard(CardVisual{CardKind::Poker,id,id>=0,false},
-                  CardPose{cx,topY+148*scale/2,scale,hot,muted});
+                  CardPose{cx,topY+148*scale/2,scale,hot,muted},dealOrder);
     }
     void side() {
         rect({914,74,286,666},0xff102424);
@@ -469,7 +560,8 @@ class Scene : public Stage {
             circle(948,y,i==n-1?4:3,i==n-1?gold:0xff63817b);
             left(965,y,log[i],15,i==n-1?paper:dim);
         }
-        button({940,658,234,50},Deal,L"重新发牌",false,L"\uE72C");
+        if(!v.awaitingDeal && !a.dealMotion.active)
+            button({940,658,234,50},Deal,L"重新发牌",false,L"\uE72C");
     }
     void caption(float y,const Text& role,const Text& score,bool user) {
         glyph(center-66,y,user?L"\uE77B":L"\uE7EE",17,user?gold:dim);
@@ -485,11 +577,17 @@ class Scene : public Stage {
             float x=center+step*(i-(h.size()-1)*.5f);
             float y=user?450:137;
             bool muted=false;
+            int order=-1;
+            if(session.index()==1) {
+                if(i<8) order=1+2*int(i)+(user?0:1);
+            } else if(session.index()==0) {
+                if(i<2) order=user?(i==0?0:2):(i==0?1:3);
+            }
             if(user && !v.canPlay.empty()) {
                 muted=!v.canPlay[i];
                 if(!muted && target({x-53*scale,y-6,106*scale,148*scale+6},h[i])) y-=6;
             }
-            poker(x,y,scale,h[i],muted,user && a.hot==h[i] && a.hot>=0);
+            poker(x,y,scale,h[i],muted,user && a.hot==h[i] && a.hot>=0,order);
         }
     }
     void middle() {
@@ -503,7 +601,7 @@ class Scene : public Stage {
             label(center,338,v.banner,24,0xcdecd69f,true,serif);
             label(center,373,v.hint,15,0xffacd0bc);
         } else {
-            poker(100,287,.68f,v.trump);
+            poker(100,287,.68f,v.trump,false,false,0);
             label(263,335,v.banner,21,gold,true);
             label(263,365,v.hint,14,dim);
             label(691,334,PokerCard(v.trump).name().substr(0,1),43,gold,false,symbol);
@@ -534,23 +632,40 @@ public:
         for(float x:{20.5f,893.5f}) diamond(x,407,5,0xadbfa877);
         header(session.index());
         side();
-        caption(114,v.opponent,v.topScore,false);
-        hand(v.top,false);
-        middle();
-        caption(v.trump<0?419:428,L"你",v.bottomScore,true);
-        hand(v.bottom,true);
-        Outcome out=session.game().result();
-        if(out!=Playing) {
-            label(center,630,out==Draw?L"本局平手":out==Won?L"你赢了！":L"对手获胜",23,gold,true);
-            button({362,652,190,48},Deal,L"再来一局",true,L"\uE72C");
+        if(v.awaitingDeal) {
+            for(int i=3;i>=0;--i) poker(100,289+i*3,.71f,-1);
+            for(int d:{-1,1}) {
+                line(center+d*120,306,center+d*214,306,0x70f7d592);
+                diamond(center+d*114,306,3,0xbbf7d592);
+                diamond(center+d*220,306,2,0xbbf7d592);
+            }
+            label(center,372,v.status,44,paper,true);
+            label(center,422,v.hint,16,0xffbfd8d0);
+            if(!v.buttons.empty()) {
+                auto b=v.buttons.front();
+                button({center-120,470,240,56},b.code,b.label,true,L"\uE72C",20,13);
+            }
         } else {
-            circle(center-12-v.status.size()*7.5f,625,4,0xff86e6b4);
-            label(center+4,625,v.status,15,white);
-            int n=int(v.buttons.size());
-            for(int i=0;i<n;i++) {
-                auto b=v.buttons[i];
-                button({center+168.f*(i-(n-1)*.5f)-76,652,152,48},b.code,b.label,i==0,
-                    b.code==Hit?L"\uE710":b.code==Stand?L"\uE71A":L"\uE72A");
+            caption(114,v.opponent,v.topScore,false);
+            hand(v.top,false);
+            middle();
+            caption(v.trump<0?419:428,L"你",v.bottomScore,true);
+            hand(v.bottom,true);
+            if(!a.dealMotion.active) {
+                Outcome out=session.game().result();
+                if(out!=Playing) {
+                    label(center,630,out==Draw?L"本局平手":out==Won?L"你赢了！":L"对手获胜",23,gold,true);
+                    button({362,652,190,48},Deal,L"再来一局",true,L"\uE72C");
+                } else {
+                    circle(center-12-v.status.size()*7.5f,625,4,0xff86e6b4);
+                    label(center+4,625,v.status,15,white);
+                    int n=int(v.buttons.size());
+                    for(int i=0;i<n;i++) {
+                        auto b=v.buttons[i];
+                        button({center+168.f*(i-(n-1)*.5f)-76,652,152,48},b.code,b.label,i==0,
+                            b.code==Hit?L"\uE710":b.code==Stand?L"\uE71A":L"\uE72A");
+                    }
+                }
             }
         }
         if(!a.toast.empty()) {
@@ -607,7 +722,7 @@ public:
                 label(cardX,472,L"尚未抽牌",16,dim,true);
             } else {
                 sceneCard(CardVisual{CardKind::Tarot,t.card,t.faceUp,t.reversed},
-                          CardPose{cardX,cardY,cardScale});
+                          CardPose{cardX,cardY,cardScale},0);
             }
         } else {
             label(72,158,L"THREE-CARD SPREAD",12,gold,true,serif,StringAlignmentNear);
@@ -621,7 +736,7 @@ public:
                     star(cx,380,24,10,8,-1.5707963f,0,tarotGold,1.4f);
                 } else {
                     sceneCard(CardVisual{CardKind::Tarot,slot.card,slot.faceUp,slot.reversed},
-                              CardPose{cx,380,.68f});
+                              CardPose{cx,380,.68f},i);
                 }
                 const bool sel=i==focus;
                 label(cx,557,positions[i],18,sel?gold:(slot.faceUp?paper:dim),true);
@@ -1045,9 +1160,10 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_TIMER:
         if(wp==2) {
-            if(!a.motion.active) { KillTimer(hwnd,2); return 0; }
-            a.tickMotion(GetTickCount64());
-            if(!a.motion.active) KillTimer(hwnd,2);
+            bool alive=false;
+            if(a.motion.active) { a.tickMotion(GetTickCount64()); alive = alive || a.motion.active; }
+            if(a.dealMotion.active) { a.tickDeal(GetTickCount64()); alive = alive || a.dealMotion.active; }
+            if(!alive) KillTimer(hwnd,2);
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         }
@@ -1067,6 +1183,11 @@ static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
     state.debugMode=debug;
     if(demo) {
         state.work=Workshop(42);
+        state.work.select(0);
+        state.work.active().act(StartDeal);
+        state.work.select(1);
+        state.work.active().act(StartDeal);
+        state.work.select(0);
         state.file+=L".demo";
         state.page=Page::Table;
     }

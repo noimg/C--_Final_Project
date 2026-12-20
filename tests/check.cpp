@@ -9,14 +9,17 @@ static void check(bool ok,const char* test) {
     if(!ok) std::exit(1);
 }
 static bool sameView(const View& a,const View& b) {
-    if(a.tarot.size()!=b.tarot.size() || a.buttons.size()!=b.buttons.size()) return false;
+    if(a.tarot.size()!=b.tarot.size() || a.buttons.size()!=b.buttons.size() ||
+       a.top!=b.top || a.bottom!=b.bottom || a.canPlay!=b.canPlay) return false;
     for(size_t i=0;i<a.tarot.size();++i)
         if(a.tarot[i].card!=b.tarot[i].card || a.tarot[i].faceUp!=b.tarot[i].faceUp ||
            a.tarot[i].reversed!=b.tarot[i].reversed) return false;
     for(size_t i=0;i<a.buttons.size();++i)
         if(a.buttons[i].code!=b.buttons[i].code || a.buttons[i].label!=b.buttons[i].label) return false;
-    return a.bottom==b.bottom && a.top==b.top && a.stock==b.stock &&
-           a.banner==b.banner && a.status==b.status && a.hint==b.hint;
+    return a.opponent==b.opponent && a.topScore==b.topScore && a.bottomScore==b.bottomScore &&
+           a.stock==b.stock && a.banner==b.banner && a.status==b.status && a.hint==b.hint &&
+           a.left==b.left && a.right==b.right && a.trump==b.trump &&
+           a.awaitingDeal==b.awaitingDeal;
 }
 static bool unchanged(Session& s,int code) {
     auto before=s.encode();
@@ -55,12 +58,12 @@ int main(int argc,char** argv) {
     Workshop work(42);
     if(argc==2 && std::string(argv[1])=="reload") {
         Workshop expected(42);
-        expected.active().act(Stand);
+        bool started=expected.active().act(StartDeal) && expected.active().act(Stand);
         expected.select(1);
         bool tested=false;
-        playRound(expected.active(),tested);
+        started=started && expected.active().act(StartDeal) && playRound(expected.active(),tested);
         Workshop restarted(999);
-        check(restarted.load(path) && restarted.snapshot()==expected.snapshot() &&
+        check(started && restarted.load(path) && restarted.snapshot()==expected.snapshot() &&
             restarted.active().game().log()==expected.active().game().log() &&
             restarted.active().act(Next),"10 Restart in new process, restore both games and continue");
         _wremove(path.c_str());
@@ -73,8 +76,9 @@ int main(int argc,char** argv) {
     try { d.draw(); } catch(const std::out_of_range&) { empty=true; }
     check(ids.size()==52 && empty && d.size()==0,"01 Unique deck, 53rd draw rejected");
     Session& bj=work.active();
+    bool bjStarted=bj.act(StartDeal);
     View v=bj.game().view();
-    check(v.top.size()==2 && v.top[1]==-1 && v.bottom.size()==2 && v.stock==L"余牌  48",
+    check(bjStarted && v.top.size()==2 && v.top[1]==-1 && v.bottom.size()==2 && v.stock==L"余牌  48",
           "02 Initial two hands and hidden card");
     std::unique_ptr<Card> face(new PokerCard(0));
     check(face->typeKey()=="poker" && face->name()==L"♠A" &&
@@ -88,6 +92,7 @@ int main(int argc,char** argv) {
     bool tested=false,ok=true;
     for(int seed=0;seed<300 && ok;seed++) {
         Session s(1,seed);
+        ok=s.act(StartDeal) && unchanged(s,StartDeal);
         for(int i=0;i<8 && ok;i++) {
             ok=unchanged(s,Next) && playRound(s,tested);
             Session t(1,0);
@@ -106,10 +111,12 @@ int main(int argc,char** argv) {
     check(!work.restore(corrupt) && !work.restore(before.substr(0,before.size()-3)) &&
         !bj.restore(bj.encode()+" 52") && work.snapshot()==before,"08 Corrupt, truncated or illegal replay leaves tables intact");
     work.select(1);
-    check(playRound(work.active(),tested) && work.save(path),"09 Save both games with trick in progress");
+    check(work.active().act(StartDeal) && playRound(work.active(),tested) && work.save(path),
+          "09 Save both games with trick in progress");
     int naturals=0,busts=0,ties=0;
     for(int seed=0;seed<1000;seed++) {
         Session s(0,seed);
+        if(!s.act(StartDeal)) return 1;
         if(s.game().result()!=Playing) ++naturals;
         while(s.game().result()==Playing) {
             if(!s.act(std::stoi(s.game().view().bottomScore)<17?Hit:Stand)) return 1;
@@ -161,15 +168,18 @@ int main(int argc,char** argv) {
         "trump 43 0 0 0\n"
         "993338725\n";
     Workshop migrated(7);
-    bool mok=migrated.restore(legacy) && migrated.snapshot().find("WORKSHOP-3 0\n")==0 &&
+    bool mok=migrated.restore(legacy) && migrated.snapshot().find("WORKSHOP-4 0\n")==0 &&
              migrated.at(2).rules().key=="tarot" && migrated.at(2).mode()==0 &&
              migrated.at(2).game().view().tarot.size()==1 &&
              migrated.at(2).game().view().tarot[0].card==-1 &&
-             migrated.at(0).encode()=="blackjack 42 0 0 0 0" && migrated.at(1).encode()=="trump 43 0 0 0 0";
-    std::string v3=migrated.snapshot();
+             !migrated.at(2).game().view().awaitingDeal &&
+             migrated.at(0).encode()=="blackjack 42 0 0 0 0 57" && migrated.at(1).encode()=="trump 43 0 0 0 0 57" &&
+             !migrated.at(0).game().view().awaitingDeal && migrated.at(0).game().view().bottom.size()==2 &&
+             !migrated.at(1).game().view().awaitingDeal && migrated.at(1).game().view().bottom.size()==8;
+    std::string migratedSnap=migrated.snapshot();
     Workshop reopen(9);
-    mok=mok && reopen.restore(v3) && reopen.snapshot()==v3;
-    check(mok,"14 WORKSHOP-1 save migrates to v3 with an empty single-card tarot table");
+    mok=mok && reopen.restore(migratedSnap) && reopen.snapshot()==migratedSnap;
+    check(mok,"14 WORKSHOP-1 save migrates to v4 with an empty single-card tarot table");
 
     // 15: second tarot mode, ordered reveal, replay and mode persistence.
     bool spreadOk=catalog().size()==3 && catalog()[0].modes==1 && catalog()[1].modes==1 &&
@@ -315,15 +325,35 @@ int main(int argc,char** argv) {
     spreadOk=spreadOk && ioOk;
     check(spreadOk,"15 Three-card spread: modes, ordered reveal, replay, restore and rejects");
 
-    // 16: legacy WORKSHOP-2/1 checksums, migration and rejection.
+    // 16: legacy WORKSHOP-3/2/1 checksums, migration and rejection.
+    const std::string oldV3=legacySave("WORKSHOP-3",1,{
+        "blackjack 42 0 0 0 0 53","trump 43 0 0 0 0 7","tarot 44 0 0 0 0 55 56"});
+    Workshop m3(7);
+    bool v3ok=m3.restore(oldV3) && m3.snapshot().find("WORKSHOP-4 1\n")==0 &&
+        m3.at(0).encode()=="blackjack 42 0 0 0 0 57 53" &&
+        m3.at(1).encode()=="trump 43 0 0 0 0 57 7" &&
+        m3.at(2).encode()=="tarot 44 0 0 0 0 55 56" &&
+        m3.at(0).game().result()!=Playing && m3.at(0).game().view().bottom.size()==2 &&
+        !m3.at(1).game().view().awaitingDeal && m3.at(1).game().view().bottom.size()==7 &&
+        m3.at(1).game().view().trump>=0 && m3.at(1).game().view().left>=0 &&
+        m3.at(1).game().view().buttons.size()==1 && m3.at(1).game().view().buttons[0].code==Next &&
+        m3.at(2).game().result()==Completed;
+    std::string m3snap=m3.snapshot();
+    Workshop m3reopen(8);
+    v3ok=v3ok && m3reopen.restore(m3snap) && m3reopen.snapshot()==m3snap &&
+           m3reopen.at(0).game().log()==m3.at(0).game().log() &&
+           m3reopen.at(1).game().log()==m3.at(1).game().log();
+
     const std::string oldV2=legacySave("WORKSHOP-2",2,{
         "blackjack 42 0 0 0","trump 43 0 0 0","tarot 44 0 0 0 55 56"});
     Workshop m2(7);
-    bool v2ok=m2.restore(oldV2) && m2.snapshot().find("WORKSHOP-3 2\n")==0 &&
+    bool v2ok=m2.restore(oldV2) && m2.snapshot().find("WORKSHOP-4 2\n")==0 &&
         m2.at(0).mode()==0 && m2.at(1).mode()==0 && m2.at(2).mode()==0 &&
-        m2.at(0).encode()=="blackjack 42 0 0 0 0" &&
-        m2.at(1).encode()=="trump 43 0 0 0 0" &&
+        m2.at(0).encode()=="blackjack 42 0 0 0 0 57" &&
+        m2.at(1).encode()=="trump 43 0 0 0 0 57" &&
         m2.at(2).encode()=="tarot 44 0 0 0 0 55 56" &&
+        !m2.at(0).game().view().awaitingDeal && m2.at(0).game().view().bottom.size()==2 &&
+        !m2.at(1).game().view().awaitingDeal && m2.at(1).game().view().bottom.size()==8 &&
         m2.at(2).game().result()==Completed && m2.at(2).game().view().tarot.size()==1 &&
         m2.at(2).game().view().tarot[0].faceUp &&
         m2.at(2).game().view().tarot[0].card>=0 && m2.at(2).game().view().tarot[0].card<22;
@@ -334,15 +364,22 @@ int main(int argc,char** argv) {
     const std::string oldV1=legacySave("WORKSHOP-1",0,{"blackjack 42 0 0 0","trump 43 0 0 0"});
     bool v1checksum=oldV1=="WORKSHOP-1 0\nblackjack 42 0 0 0\ntrump 43 0 0 0\n993338725\n";
     Workshop v1(7);
-    bool v1ok=v1.restore(oldV1) && v1.snapshot().find("WORKSHOP-3 0\n")==0 &&
+    bool v1ok=v1.restore(oldV1) && v1.snapshot().find("WORKSHOP-4 0\n")==0 &&
+        v1.at(0).encode()=="blackjack 42 0 0 0 0 57" && v1.at(1).encode()=="trump 43 0 0 0 0 57" &&
+        !v1.at(0).game().view().awaitingDeal && v1.at(0).game().view().bottom.size()==2 &&
+        !v1.at(1).game().view().awaitingDeal && v1.at(1).game().view().bottom.size()==8 &&
         v1.at(2).mode()==0 && v1.at(2).game().view().tarot.size()==1 &&
-        v1.at(2).game().view().tarot[0].card==-1;
+        v1.at(2).game().view().tarot[0].card==-1 && !v1.at(2).game().view().awaitingDeal;
 
-    std::string badSum=oldV2,badV1Sum=oldV1;
+    std::string badSum=oldV2,badV1Sum=oldV1,badV3Sum=oldV3;
     badSum[badSum.size()-2]=(badSum[badSum.size()-2]=='0'?'1':'0');
     badV1Sum[badV1Sum.size()-2]=(badV1Sum[badV1Sum.size()-2]=='0'?'1':'0');
+    badV3Sum[badV3Sum.size()-2]=(badV3Sum[badV3Sum.size()-2]=='0'?'1':'0');
     std::string truncatedV2=oldV2.substr(0,oldV2.size()-3);
+    std::string truncatedV1=oldV1.substr(0,oldV1.size()-3);
+    std::string truncatedV3=oldV3.substr(0,oldV3.size()-3);
     std::string extraV2=oldV2+"extra\n";
+    std::string extraV3=oldV3+"extra\n";
     std::string replayBadV2=legacySave("WORKSHOP-2",2,{
         "blackjack 42 0 0 0","trump 43 0 0 0","tarot 44 0 0 0 56"});
     std::string statsBadV2=legacySave("WORKSHOP-2",0,{
@@ -353,18 +390,234 @@ int main(int argc,char** argv) {
         "blackjack 42 0 0 0","trump 43 0 0 0","tarot 44 0 0 0"});
     std::string chosenBadV1=legacySave("WORKSHOP-1",2,{
         "blackjack 42 0 0 0","trump 43 0 0 0"});
-    std::string truncatedV1=oldV1.substr(0,oldV1.size()-3);
     std::string replayBadV1=legacySave("WORKSHOP-1",0,{
         "blackjack 42 0 0 0","trump 43 0 0 0 52 52"});
+    std::string nonCanonicalV3=legacySave("WORKSHOP-3",1,{
+        "blackjack  42 0 0 0 0 53","trump 43 0 0 0 0 7","tarot 44 0 0 0 0 55 56"});
+    std::string prefixedDealV3=legacySave("WORKSHOP-3",1,{
+        "blackjack 42 0 0 0 0 57 53","trump 43 0 0 0 0 7","tarot 44 0 0 0 0 55 56"});
+    std::string replayBadV3=legacySave("WORKSHOP-3",1,{
+        "blackjack 42 0 0 0 0 53 53","trump 43 0 0 0 0 7","tarot 44 0 0 0 0 55 56"});
+    std::string replayBadTarotV3=legacySave("WORKSHOP-3",1,{
+        "blackjack 42 0 0 0 0 53","trump 43 0 0 0 0 7","tarot 44 0 0 0 0 56"});
+    std::string statsBadV3=legacySave("WORKSHOP-3",0,{
+        "blackjack 42 0 100000001 0 0","trump 43 0 0 0 0","tarot 44 0 0 0 0"});
+    std::string chosenBadV3=legacySave("WORKSHOP-3",3,{
+        "blackjack 42 0 0 0 0","trump 43 0 0 0 0","tarot 44 0 0 0 0"});
     Workshop probe(7);
     std::string pristine=probe.snapshot();
     bool rejectOk=!probe.restore(badSum) && !probe.restore(badV1Sum) &&
-        !probe.restore(truncatedV2) && !probe.restore(extraV2) &&
-        !probe.restore(replayBadV2) && !probe.restore(statsBadV2) &&
+        !probe.restore(badV3Sum) && !probe.restore(truncatedV2) &&
+        !probe.restore(truncatedV1) && !probe.restore(truncatedV3) &&
+        !probe.restore(extraV2) && !probe.restore(extraV3) &&
+        !probe.restore(replayBadV2) && !probe.restore(replayBadV1) &&
+        !probe.restore(replayBadV3) && !probe.restore(replayBadTarotV3) &&
+        !probe.restore(statsBadV2) && !probe.restore(statsBadV3) &&
         !probe.restore(keyBadV2) && !probe.restore(chosenBadV2) &&
-        !probe.restore(chosenBadV1) && !probe.restore(truncatedV1) &&
-        !probe.restore(replayBadV1) && !probe.restore("WORKSHOP-9 0\n");
+        !probe.restore(chosenBadV1) && !probe.restore(chosenBadV3) &&
+        !probe.restore(nonCanonicalV3) && !probe.restore(prefixedDealV3) &&
+        !probe.restore("WORKSHOP-9 0\n");
     rejectOk=rejectOk && probe.snapshot()==pristine;
-    check(v2ok && v1checksum && v1ok && rejectOk,
-          "16 WORKSHOP-2/1 legacy checksum, migration and damaged-save rejection");
+    check(v3ok && v2ok && v1checksum && v1ok && rejectOk,
+          "16 WORKSHOP-3/2/1 legacy checksum, migration and damaged-save rejection");
+
+    // 17: explicit deal stage for the two poker tables, with replay/restore.
+    bool dealOk=static_cast<int>(Hit)==52 && static_cast<int>(Stand)==53 &&
+                static_cast<int>(Next)==54 && static_cast<int>(TarotDraw)==55 &&
+                static_cast<int>(TarotReveal)==56 && static_cast<int>(StartDeal)==57;
+    auto waitingView=[](const View& w,int index)->bool {
+        if(!w.awaitingDeal || !w.top.empty() || !w.bottom.empty() || !w.canPlay.empty() ||
+           !w.tarot.empty() || !w.topScore.empty() || !w.bottomScore.empty() ||
+           w.buttons.size()!=1 || w.buttons[0].code!=StartDeal || w.buttons[0].label!=L"开始发牌" ||
+           w.status!=L"等待发牌" || w.left!=-1 || w.right!=-1 || w.trump!=-1) return false;
+        if(index==0)
+            return w.opponent==L"庄家" && w.banner==L"B L A C K J A C K" &&
+                   w.hint==L"点击开始发牌，看看这一局的起手牌" && w.stock==L"余牌 52";
+        return w.opponent==L"电脑" && w.banner==L"王牌争夺" &&
+               w.hint==L"点击开始发牌，翻开指示牌并领取八张手牌" && w.stock==L"指示牌";
+    };
+    for(int index=0;index<2 && dealOk;++index) {
+        for(int seed=0;seed<40 && dealOk;++seed) {
+            Session s(index,seed);
+            std::string blank=s.encode();
+            dealOk=waitingView(s.game().view(),index) && s.game().log().empty() &&
+                   s.game().result()==Playing && s.stats().total()==0 &&
+                   blank.find(" 57")==std::string::npos;
+            for(int code:{int(Hit),int(Stand),int(Next),int(TarotDraw),int(TarotReveal),-1,0,51,58,999})
+                dealOk=dealOk && unchanged(s,code);
+            dealOk=dealOk && s.encode()==blank && s.act(StartDeal) &&
+                   s.encode()==blank+" 57" && !s.game().view().awaitingDeal &&
+                   s.game().log().size()>=3 && unchanged(s,StartDeal) && unchanged(s,StartDeal);
+            Session copy(index,0);
+            dealOk=dealOk && copy.restore(s.encode()) && copy.encode()==s.encode() &&
+                   !copy.game().view().awaitingDeal && copy.game().log()==s.game().log() &&
+                   sameView(copy.game().view(),s.game().view());
+        }
+    }
+
+    // Blackjack: the deal produces the same hands and log as the old constructor.
+    Deck<PokerCard> refBj(PokerCard::standardPack(),42);
+    PokerHand refBjPlayer,refBjCpu;
+    for(int i=0;i<2;++i) {
+        refBjPlayer.push_back(refBj.draw());
+        refBjCpu.push_back(refBj.draw());
+    }
+    std::vector<Text> bjLog={L"双方各发两张牌",L"庄家明牌 "+refBjCpu[0].name(),
+                             L"你的起手牌 "+refBjPlayer[0].name()+L"  "+refBjPlayer[1].name()};
+    if(points(refBjPlayer)==21 || points(refBjCpu)==21) {
+        bjLog.push_back(L"起手 21 点，直接结算");
+        bjLog.push_back(L"庄家亮出 "+refBjCpu[1].name());
+    }
+    Session bjDeal(0,42);
+    dealOk=dealOk && waitingView(bjDeal.game().view(),0) && bjDeal.act(StartDeal) &&
+            bjDeal.game().log()==bjLog && bjDeal.game().result()==Playing;
+    View bjView=bjDeal.game().view();
+    dealOk=dealOk && !bjView.awaitingDeal && bjView.top.size()==2 && bjView.bottom.size()==2 &&
+            bjView.top[0]==refBjCpu[0].id() && bjView.top[1]==-1 &&
+            bjView.bottom[0]==refBjPlayer[0].id() && bjView.bottom[1]==refBjPlayer[1].id() &&
+            bjView.stock==L"余牌  48" && bjView.opponent==L"庄家" &&
+            bjView.banner==L"B L A C K J A C K" && bjView.hint==L"庄家在 17 点及以上停牌" &&
+            bjView.status==L"轮到你了" && bjView.buttons.size()==2 &&
+            bjView.buttons[0].code==Hit && bjView.buttons[0].label==L"要牌" &&
+            bjView.buttons[1].code==Stand && bjView.buttons[1].label==L"停牌" &&
+            unchanged(bjDeal,StartDeal);
+
+    // Trump: the marker, eight-card hand order and log match the old constructor.
+    Deck<PokerCard> refTrump(PokerCard::standardPack(),43);
+    int refMarker=refTrump.draw().id();
+    PokerHand refTrumpHand,refTrumpCpu;
+    for(int i=0;i<8;++i) {
+        refTrumpHand.push_back(refTrump.draw());
+        refTrumpCpu.push_back(refTrump.draw());
+    }
+    std::sort(refTrumpHand.begin(),refTrumpHand.end(),[](PokerCard a,PokerCard b) {
+        return a.suit()==b.suit() ? a.high()<b.high() : a.suit()<b.suit();
+    });
+    std::vector<Text> trumpLog={L"翻开 "+PokerCard(refMarker).name()+L"，此花色为王牌",
+                                L"双方各发八张牌",L"第一轮由你先出"};
+    Session trDeal(1,43);
+    dealOk=dealOk && waitingView(trDeal.game().view(),1) && trDeal.act(StartDeal) &&
+            trDeal.game().log()==trumpLog && trDeal.game().result()==Playing;
+    View trView=trDeal.game().view();
+    dealOk=dealOk && !trView.awaitingDeal && trView.bottom.size()==8 && trView.top.size()==8 &&
+            trView.trump==refMarker && trView.left==-1 && trView.right==-1 &&
+            trView.opponent==L"电脑" && trView.stock==L"指示牌" &&
+            trView.banner==L"第 1 / 8 轮" && trView.hint==L"每轮 1 分，末轮 2 分" &&
+            trView.status==L"你先出，点击一张手牌" && trView.buttons.empty() &&
+            trView.canPlay.size()==8 && unchanged(trDeal,StartDeal);
+    for(size_t i=0;dealOk && i<8;++i)
+        dealOk=trView.bottom[i]==refTrumpHand[i].id() && trView.top[i]==-1 && trView.canPlay[i];
+
+    // Waiting and started saves both restore faithfully, keeping mode and moves.
+    for(int index=0;index<2;++index) {
+        Session waiting(index,index==0 ? 42 : 43);
+        std::string waitingLine=waiting.encode();
+        Session waitingCopy(index,999);
+        dealOk=dealOk && waitingLine.find(" 57")==std::string::npos &&
+                waitingCopy.restore(waitingLine) && waitingCopy.encode()==waitingLine &&
+                waitingCopy.mode()==waiting.mode() && waitingCopy.game().log().empty() &&
+                waitingView(waitingCopy.game().view(),index) &&
+                sameView(waitingCopy.game().view(),waiting.game().view());
+    }
+    Session startedBj(0,42);
+    dealOk=dealOk && startedBj.act(StartDeal) && startedBj.act(Stand);
+    std::string startedBjLine=startedBj.encode();
+    Session copyBj(0,7);
+    dealOk=dealOk && startedBjLine=="blackjack 42 0 0 0 0 57 53" &&
+            startedBj.game().result()!=Playing &&
+            copyBj.restore(startedBjLine) && copyBj.encode()==startedBjLine &&
+            copyBj.mode()==startedBj.mode() && copyBj.game().result()==startedBj.game().result() &&
+            copyBj.game().log()==startedBj.game().log() &&
+            sameView(copyBj.game().view(),startedBj.game().view());
+    Session startedTr(1,43);
+    dealOk=dealOk && startedTr.act(StartDeal);
+    View startTrView=startedTr.game().view();
+    int trPick=-1;
+    for(size_t i=0;i<startTrView.canPlay.size();++i)
+        if(startTrView.canPlay[i] && trPick<0) trPick=startTrView.bottom[i];
+    dealOk=dealOk && trPick>=0 && startedTr.act(trPick);
+    std::string startedTrLine=startedTr.encode();
+    Session copyTr(1,7);
+    dealOk=dealOk && startedTrLine=="trump 43 0 0 0 0 57 "+std::to_string(trPick) &&
+            copyTr.restore(startedTrLine) && copyTr.encode()==startedTrLine &&
+            copyTr.mode()==startedTr.mode() && !copyTr.game().view().awaitingDeal &&
+            copyTr.game().log()==startedTr.game().log() &&
+            sameView(copyTr.game().view(),startedTr.game().view());
+
+    Workshop waitingShop(42);
+    std::string waitingSnap=waitingShop.snapshot();
+    bool shopWaiting=waitingSnap.find("WORKSHOP-4 0\n")==0 &&
+        waitingShop.at(0).encode()=="blackjack 42 0 0 0 0" &&
+        waitingShop.at(1).encode()=="trump 43 0 0 0 0" &&
+        waitingShop.at(2).encode()=="tarot 44 0 0 0 0" &&
+        waitingSnap.find(" 57")==std::string::npos &&
+        waitingView(waitingShop.at(0).game().view(),0) &&
+        waitingView(waitingShop.at(1).game().view(),1) &&
+        !waitingShop.at(2).game().view().awaitingDeal;
+    Workshop waitingReload(1);
+    shopWaiting=shopWaiting && waitingReload.restore(waitingSnap) &&
+        waitingReload.snapshot()==waitingSnap &&
+        waitingView(waitingReload.at(0).game().view(),0) &&
+        waitingView(waitingReload.at(1).game().view(),1) &&
+        waitingReload.at(0).game().log().empty() && waitingReload.at(1).game().log().empty();
+    dealOk=dealOk && shopWaiting;
+    Workshop startedShop(42);
+    bool shopStarted=startedShop.active().act(StartDeal);
+    shopStarted=shopStarted && startedShop.select(1) && startedShop.active().act(StartDeal) &&
+                startedShop.select(0);
+    std::string startedSnap=startedShop.snapshot();
+    Workshop startedReload(3);
+    shopStarted=shopStarted &&
+        startedSnap.find("blackjack 42 0 0 0 0 57\n")!=std::string::npos &&
+        startedSnap.find("trump 43 0 0 0 0 57\n")!=std::string::npos &&
+        startedSnap.find("tarot 44 0 0 0 0\n")!=std::string::npos &&
+        startedReload.restore(startedSnap) && startedReload.snapshot()==startedSnap &&
+        !startedReload.at(0).game().view().awaitingDeal &&
+        !startedReload.at(1).game().view().awaitingDeal &&
+        startedReload.at(0).mode()==startedShop.at(0).mode() &&
+        startedReload.at(1).mode()==startedShop.at(1).mode() &&
+        startedReload.at(0).game().log()==startedShop.at(0).game().log() &&
+        startedReload.at(1).game().log()==startedShop.at(1).game().log() &&
+        sameView(startedReload.at(0).game().view(),startedShop.at(0).game().view()) &&
+        sameView(startedReload.at(1).game().view(),startedShop.at(1).game().view());
+    dealOk=dealOk && shopStarted;
+
+    // Session::deal starts a fresh waiting poker table; tarot keeps its old flow.
+    Session rebj(0,42);
+    dealOk=dealOk && rebj.act(StartDeal) && rebj.act(Stand) &&
+            rebj.game().result()!=Playing && rebj.deal(123) &&
+            rebj.mode()==0 && rebj.game().result()==Playing && rebj.game().log().empty() &&
+            rebj.stats().total()==1 && waitingView(rebj.game().view(),0) &&
+            unchanged(rebj,Stand);
+    std::string rebjBlank=rebj.encode();
+    dealOk=dealOk && rebjBlank.find("blackjack 123 0 ")==0 &&
+            rebjBlank.find(" 57")==std::string::npos && rebj.act(StartDeal) &&
+            rebj.encode()==rebjBlank+" 57";
+    Session retr(1,43);
+    dealOk=dealOk && retr.act(StartDeal);
+    View retrView=retr.game().view();
+    int retrPick=-1;
+    for(size_t i=0;i<retrView.canPlay.size();++i)
+        if(retrView.canPlay[i] && retrPick<0) retrPick=retrView.bottom[i];
+    dealOk=dealOk && retrPick>=0 && retr.act(retrPick) && retr.act(Next) &&
+            retr.deal(456) && retr.encode()=="trump 456 0 0 0 0" && retr.mode()==0 &&
+            retr.game().result()==Playing && retr.game().log().empty() &&
+            retr.stats().total()==0 && waitingView(retr.game().view(),1) &&
+            unchanged(retr,Next) &&
+            retr.act(StartDeal) && retr.encode()=="trump 456 0 0 0 0 57";
+    Session tarotStage(2,42);
+    dealOk=dealOk && !tarotStage.game().view().awaitingDeal &&
+            tarotStage.encode()=="tarot 42 0 0 0 0" &&
+            unchanged(tarotStage,StartDeal) &&
+            tarotStage.act(TarotDraw) && tarotStage.act(TarotReveal) &&
+            tarotStage.game().result()==Completed &&
+            tarotStage.deal(100) && !tarotStage.game().view().awaitingDeal &&
+            tarotStage.encode()=="tarot 100 0 0 0 0" && tarotStage.mode()==0 &&
+            tarotStage.game().view().tarot.size()==1 &&
+            tarotStage.game().view().tarot[0].card==-1 &&
+            tarotStage.game().log().size()==1 && tarotStage.game().result()==Playing &&
+            tarotStage.game().view().buttons.size()==1 &&
+            tarotStage.game().view().buttons[0].code==TarotDraw &&
+            unchanged(tarotStage,StartDeal);
+    check(dealOk,"17 Deal stage: waiting, StartDeal, replay and restore");
 }

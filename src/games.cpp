@@ -13,6 +13,7 @@ int points(const PokerHand& hand) {
 static Text score(const PokerHand& h) { return to_wstring(points(h))+L" 点"; }
 
 class Blackjack : public PokerGame {
+    bool dealt_=false;
     void finish() {
         events.push_back(L"庄家亮出 "+cpu[1].name());
         while(points(player)<=21 && points(cpu)<17) {
@@ -23,8 +24,7 @@ class Blackjack : public PokerGame {
         if(points(cpu)>21) events.push_back(L"庄家爆牌了");
         compare(points(player)>21 ? 0 : points(player),points(cpu)>21 ? 0 : points(cpu));
     }
-public:
-    explicit Blackjack(uint32_t seed) : PokerGame(seed) {
+    void dealHand() {
         for(int i=0;i<2;++i) {
             player.push_back(deck.draw());
             cpu.push_back(deck.draw());
@@ -37,8 +37,16 @@ public:
             events.push_back(L"庄家亮出 "+cpu[1].name());
             compare(points(player),points(cpu));
         }
+        dealt_=true;
     }
+public:
+    explicit Blackjack(uint32_t seed) : PokerGame(seed) {}
     bool act(int code) override {
+        if(!dealt_) {
+            if(code!=StartDeal) return false;
+            dealHand();
+            return true;
+        }
         if(outcome!=Playing) return false;
         if(code==Hit) {
             player.push_back(deck.draw());
@@ -50,6 +58,17 @@ public:
         return true;
     }
     View view() const override {
+        if(!dealt_) {
+            View v;
+            v.awaitingDeal=true;
+            v.buttons={{StartDeal,L"开始发牌"}};
+            v.opponent=L"庄家";
+            v.banner=L"B L A C K J A C K";
+            v.hint=L"点击开始发牌，看看这一局的起手牌";
+            v.status=L"等待发牌";
+            v.stock=L"余牌 52";
+            return v;
+        }
         bool open=outcome==Playing;
         View v=hands(open,true);
         v.opponent=L"庄家";
@@ -78,14 +97,16 @@ static int take(PokerHand& h,size_t index) {
     return id;
 }
 class Trump : public PokerGame {
-    PokerCard marker;
+    int marker=-1;
     int mine=0, theirs=0, round=1;
     int myCard=-1, otherCard=-1;
     bool iLead=true;
+    bool dealt_=false;
+    int trumpSuit() const { return marker/13; }
     // Lowest winning reply, otherwise save high cards and trumps.
     int cost(PokerCard c) const {
-        int value=c.high()+(c.suit()==marker.suit()?20:0);
-        if(myCard>=0 && beats(c,PokerCard(myCard),marker.suit())) value-=50;
+        int value=c.high()+(c.suit()==trumpSuit()?20:0);
+        if(myCard>=0 && beats(c,PokerCard(myCard),trumpSuit())) value-=50;
         return value;
     }
     void playCpu() {
@@ -100,8 +121,8 @@ class Trump : public PokerGame {
     bool allowed(PokerCard c) const {
         return myCard<0 && (otherCard<0 || legal(player,c,PokerCard(otherCard).suit()));
     }
-public:
-    explicit Trump(uint32_t seed) : PokerGame(seed),marker(deck.draw()) {
+    void dealHand() {
+        marker=deck.draw().id();
         for(int i=0;i<8;++i) {
             player.push_back(deck.draw());
             cpu.push_back(deck.draw());
@@ -109,11 +130,19 @@ public:
         std::sort(player.begin(),player.end(),[](PokerCard a,PokerCard b) {
             return a.suit()==b.suit()? a.high()<b.high() : a.suit()<b.suit();
         });
-        events.push_back(L"翻开 "+marker.name()+L"，此花色为王牌");
+        events.push_back(L"翻开 "+PokerCard(marker).name()+L"，此花色为王牌");
         events.push_back(L"双方各发八张牌");
         events.push_back(L"第一轮由你先出");
+        dealt_=true;
     }
+public:
+    explicit Trump(uint32_t seed) : PokerGame(seed) {}
     bool act(int code) override {
+        if(!dealt_) {
+            if(code!=StartDeal) return false;
+            dealHand();
+            return true;
+        }
         if(outcome!=Playing) return false;
         if(myCard>=0) {
             if(code!=Next) return false;
@@ -129,7 +158,7 @@ public:
         events.push_back((iLead ? L"你先出 " : L"你跟出 ")+PokerCard(myCard).name());
         if(iLead) playCpu();
         PokerCard a(myCard), b(otherCard);
-        iLead=iLead ? !beats(b,a,marker.suit()) : beats(a,b,marker.suit());
+        iLead=iLead ? !beats(b,a,trumpSuit()) : beats(a,b,trumpSuit());
         int bonus=round==8?2:1;
         (iLead?mine:theirs)+=bonus;
         events.push_back(L"第 "+to_wstring(round)+(iLead?L" 轮你得 ":L" 轮电脑得 ")+to_wstring(bonus)+L" 分");
@@ -137,11 +166,22 @@ public:
         return true;
     }
     View view() const override {
+        if(!dealt_) {
+            View v;
+            v.awaitingDeal=true;
+            v.buttons={{StartDeal,L"开始发牌"}};
+            v.opponent=L"电脑";
+            v.banner=L"王牌争夺";
+            v.hint=L"点击开始发牌，翻开指示牌并领取八张手牌";
+            v.status=L"等待发牌";
+            v.stock=L"指示牌";
+            return v;
+        }
         View v=hands(true,false);
         v.opponent=L"电脑";
         v.topScore=to_wstring(theirs)+L" 分";
         v.bottomScore=to_wstring(mine)+L" 分";
-        v.trump=marker.id();
+        v.trump=marker;
         v.stock=L"指示牌";
         v.left=myCard;
         v.right=otherCard;
