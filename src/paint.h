@@ -31,9 +31,19 @@ struct CardVisual {
 struct CardPose {
     float cx,cy,scale;
     bool hot,muted;
-    CardPose(float cx_=0,float cy_=0,float scale_=1,bool hot_=false,bool muted_=false)
-        : cx(cx_),cy(cy_),scale(scale_),hot(hot_),muted(muted_) {}
+    float rotation,squashX;
+    CardPose(float cx_=0,float cy_=0,float scale_=1,bool hot_=false,bool muted_=false,
+             float rotation_=0,float squashX_=1)
+        : cx(cx_),cy(cy_),scale(scale_),hot(hot_),muted(muted_),rotation(rotation_),squashX(squashX_) {}
 };
+inline bool cardContains(const CardPose& pose,CardKind kind,float x,float y) {
+    float dx=x-pose.cx,dy=y-pose.cy;
+    float a=pose.rotation*3.14159265f/180.f,c=std::cos(a),s=std::sin(a);
+    float lx=dx*c+dy*s,ly=-dx*s+dy*c;
+    float w=kind==CardKind::Poker?106.f:250.f,h=kind==CardKind::Poker?148.f:430.f;
+    return std::fabs(lx)<=w*.5f*pose.scale*std::max(.001f,std::fabs(pose.squashX))
+        && std::fabs(ly)<=h*.5f*pose.scale;
+}
 
 class Paint {
 protected:
@@ -497,7 +507,9 @@ protected:
     void drawCard(const CardVisual& visual,const CardPose& pose) {
         GraphicsState state=g.Save();
         g.TranslateTransform(pose.cx,pose.cy);
-        g.ScaleTransform(pose.scale,pose.scale);
+        g.RotateTransform(pose.rotation);
+        float squash=std::max(.001f,std::fabs(pose.squashX));
+        g.ScaleTransform(pose.scale*squash,pose.scale);
         if(visual.kind==CardKind::Poker) {
             g.TranslateTransform(-53,-74);
             for(float a:{1.f,3.f,5.f}) rect({-a,a,106+a*2,149+a},0x2002060a,10+a);

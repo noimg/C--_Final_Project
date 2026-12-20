@@ -48,6 +48,23 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 
 ![星星单卡](docs/tarot-star.png)
 
+## 调试模式：右键 Flip 与旋转
+
+双击 `debug.bat`（等价于 `CardWorkshop.exe --debug`）后，窗口标题会追加 `DEBUG`，普通启动不出现调试功能。在牌桌上**右键点击一张已绘制的牌**，会弹出与界面同风格的小菜单：
+
+- **Flip 翻牌**：以 420 ms 缓动沿牌自身竖轴翻转，前半段显示当前面并水平压窄，过半后切换另一面并展开；旋转后的牌会绕它自己的轴翻转。
+- **旋转 90°**：以 260 ms 缓动顺时针旋转 90°；重复点击可继续累加角度。
+- 旋转后的卡牌命中使用 `cardContains()` 的反旋转有向矩形测试，旧轴对齐包围盒的角落不会误命中。
+- 调试操作只改变临时的显示覆盖（正反、旋转），不修改 `TarotGame`、`Session`，不写入存档；任何普通操作、切换牌桌或读档都会清除覆盖。
+- 牌背朝上且编号为 `-1` 的扑克暗牌没有可显示的正面，菜单中的 Flip 置灰，只能旋转；塔罗牌背仍有牌号，可以直接 Flip。
+- 左键点击菜单外或按 `Esc` 关闭菜单；右键另一张牌会把菜单移到新的顶层卡牌上。
+
+当前 Flip 动画由调试菜单触发，普通塔罗「翻开」按钮仍是即时翻开；后续需要时可以把同一套动画状态接到普通翻开流程。
+
+![调试右键菜单](docs/debug-menu.png)
+
+![旋转后的卡牌](docs/debug-rotated.png)
+
 ## 六步演示
 
 1. 启动 demo.bat。21 点牌桌上玩家拿到红桃 6、方块 A，庄家明牌为红桃 2。
@@ -78,7 +95,7 @@ build.bat 编译 src 下三个 cpp 文件，启用 -std=c++11 和静态链接 C+
 | Rules、catalog | src/games.cpp | 静态规则目录在首次调用时创建，保存玩法标识、名称、英文名、一句话简介、徽记、规则说明和构造函数指针。 |
 | Session | src/table.cpp | 通过 unique_ptr 独占 Game。重新发牌时销毁旧局，保留累计战绩。只记录成功操作。 |
 | Workshop | src/table.cpp | 按值拥有各玩法的 Session。管理选桌和整个存档，随应用退出销毁。 |
-| App、Stage、Scene、TarotScene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态。Stage 提供命中区域、按钮、共用顶栏和弹窗；MenuScene 绘制主界面、共用游戏选择页与分游戏历史页，Scene 绘制扑克牌桌，TarotScene 绘制单张指引牌桌。每次重绘临时创建场景，Paint 封装文字与牌面绘制。UI 层的 `CardVisual`（牌种、编号、正反、逆位）和 `CardPose`（中心、缩放、热区/遮罩）交给唯一入口 `drawCard()`，由它统一处理阴影、正逆位旋转和遮罩，再按 `CardKind` 分派到 `pokerFace()`、`pokerBack()`、`tarotFace()`、`tarotBack()`；`Card`、`PokerCard`、`TarotCard` 业务类不依赖 GDI+。 |
+| App、Stage、Scene、TarotScene、MenuScene、Paint | src/gui.cpp、paint.h | App 在窗口消息循环期间存活，拥有 Workshop 并保存当前页面状态、调试覆盖与动画状态。Stage 提供命中区域、按钮、共用顶栏和弹窗；MenuScene 绘制主界面、共用游戏选择页与分游戏历史页，Scene 绘制扑克牌桌，TarotScene 绘制单张指引牌桌。每次重绘临时创建场景，Paint 封装文字与牌面绘制。UI 层的 `CardVisual`（牌种、编号、正反、逆位）和 `CardPose`（中心、缩放、rotation、squashX、热区/遮罩）交给唯一入口 `drawCard()`，由它统一处理阴影、旋转、翻牌压缩和遮罩，再按 `CardKind` 分派到 `pokerFace()`、`pokerBack()`、`tarotFace()`、`tarotBack()`；`Card`、`PokerCard`、`TarotCard` 业务类不依赖 GDI+。`--debug` 下 `Stage::sceneCard()` 记录 `CardHit`，`App` 用同一个 `CardPose` 做有向矩形命中、右键菜单和 Flip/旋转动画。 |
 
 ## 扩展新玩法
 

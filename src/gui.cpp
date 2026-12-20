@@ -1,13 +1,27 @@
 #include "paint.h"
 #include <windowsx.h>
 #include <random>
+#include <map>
 namespace ui {
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
-    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300
+    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotate
 };
 enum class Page { Main,Select,History,Table };
 struct Target { Box box; int cmd; };
+struct CardHit { int index; CardVisual visual; CardPose pose; };
+struct DebugOverride { bool flipped=false; float rotation=0; };
+struct CardMotion {
+    enum Type { Flip,Rotate };
+    Type type=Flip;
+    bool active=false;
+    int index=-1;
+    bool fromFace=false,toFace=false;
+    float fromAngle=0,toAngle=0;
+    float elapsed=0,duration=1;
+    unsigned long long lastTick=0;
+};
+struct DebugMenuState { bool open=false; int index=-1; float x=0,y=0; bool canFlip=false; };
 struct App {
     std::mt19937 rng;
     Workshop work;
@@ -17,6 +31,12 @@ struct App {
     bool historyMode=false,exiting=false;
     size_t historyGame=0;
     std::vector<Target> targets;
+    bool debugMode=false;
+    std::vector<CardHit> cardHits;
+    int cardSequence=0;
+    std::map<int,DebugOverride> debugOverrides;
+    DebugMenuState debugMenu;
+    CardMotion motion;
     float scale=1,dx=0,dy=0;
     std::unique_ptr<Bitmap> felt;
     App() : rng(unsigned(GetTickCount()^GetCurrentProcessId()^GetMessageTime())),work(rng()) {
@@ -43,6 +63,70 @@ struct App {
             if(it->box.hit((x-dx)/scale,(y-dy)/scale)) return it->cmd;
         return None;
     }
+    void advanceMotion(float ms) {
+        if(!motion.active) return;
+        motion.elapsed+=ms;
+        if(motion.elapsed>=motion.duration) {
+            motion.elapsed=motion.duration;
+            motion.active=false;
+        }
+    }
+    void closeDebugMenu() { debugMenu.open=false; }
+    void tickMotion(unsigned long long now) {
+        if(!motion.active) return;
+        unsigned long long dt=now>=motion.lastTick?now-motion.lastTick:0;
+        motion.lastTick=now;
+        advanceMotion(float(dt));
+    }
+    bool debugRightClick(int windowX,int windowY) {
+        if(!debugMode || page!=Page::Table || dialog!=None || motion.active) return false;
+        float lx=(windowX-dx)/scale,ly=(windowY-dy)/scale;
+        for(auto it=cardHits.rbegin();it!=cardHits.rend();++it)
+            if(cardContains(it->pose,it->visual.kind,lx,ly)) {
+                debugMenu.open=true;
+                debugMenu.index=it->index;
+                debugMenu.x=lx;
+                debugMenu.y=ly;
+                debugMenu.canFlip=!(it->visual.kind==CardKind::Poker && it->visual.id<0);
+                return true;
+            }
+        if(debugMenu.open) { closeDebugMenu(); return true; }
+        return false;
+    }
+    void debugAction(HWND hwnd,int cmd) {
+        debugMenu.open=false;
+        if(!debugMode || motion.active) return;
+        if(cmd!=DebugFlip && cmd!=DebugRotate) return;
+        const CardHit* hit=nullptr;
+        for(const auto& h:cardHits) if(h.index==debugMenu.index) { hit=&h; break; }
+        if(!hit) return;
+        if(cmd==DebugFlip && hit->visual.kind==CardKind::Poker && hit->visual.id<0) return;
+        DebugOverride& ov=debugOverrides[hit->index];
+        if(cmd==DebugFlip) {
+            bool from=hit->visual.faceUp;
+            ov.flipped=!ov.flipped;
+            motion.type=CardMotion::Flip;
+            motion.index=hit->index;
+            motion.fromFace=from;
+            motion.toFace=!from;
+            motion.elapsed=0;
+            motion.duration=420.f;
+            motion.lastTick=GetTickCount64();
+            motion.active=true;
+        } else {
+            float from=hit->pose.rotation;
+            ov.rotation+=90.f;
+            motion.type=CardMotion::Rotate;
+            motion.index=hit->index;
+            motion.fromAngle=from;
+            motion.toAngle=from+90.f;
+            motion.elapsed=0;
+            motion.duration=260.f;
+            motion.lastTick=GetTickCount64();
+            motion.active=true;
+        }
+        if(hwnd) SetTimer(hwnd,2,16,nullptr);
+    }
     void openSelect(bool history) {
         historyMode=history;
         page=Page::Select;
@@ -68,7 +152,19 @@ struct App {
         hot=None;
     }
     void run(HWND hwnd,int cmd) {
-        if(cmd==None) return;
+        if(cmd==None) {
+            if(debugMenu.open) closeDebugMenu();
+            return;
+        }
+        if(cmd==DebugFlip || cmd==DebugRotate) { debugAction(hwnd,cmd); return; }
+        if(debugMode) {
+            closeDebugMenu();
+            if(motion.active) {
+                motion.active=false;
+                if(hwnd) KillTimer(hwnd,2);
+            }
+            debugOverrides.clear();
+        }
         toast.clear();
         hot=None;
         bool confirmed=false;
@@ -136,7 +232,34 @@ struct App {
 class Stage : public Paint {
 protected:
     App& a;
-    explicit Stage(App& app,Graphics& graphics) : Paint(graphics),a(app) {}
+    explicit Stage(App& app,Graphics& graphics) : Paint(graphics),a(app) {
+        a.cardHits.clear();
+        a.cardSequence=0;
+    }
+    void sceneCard(const CardVisual& base,const CardPose& basePose) {
+        int idx=a.cardSequence++;
+        CardVisual visual=base;
+        CardPose pose=basePose;
+        if(a.debugMode) {
+            auto it=a.debugOverrides.find(idx);
+            if(it!=a.debugOverrides.end()) {
+                visual.faceUp=visual.faceUp!=it->second.flipped;
+                pose.rotation+=it->second.rotation;
+            }
+            if(a.motion.active && a.motion.index==idx) {
+                float t=std::max(0.f,std::min(1.f,a.motion.elapsed/a.motion.duration));
+                float e=t<.5f?4*t*t*t:1-std::pow(-2*t+2,3)/2;
+                if(a.motion.type==CardMotion::Flip) {
+                    visual.faceUp=t<.5f?a.motion.fromFace:a.motion.toFace;
+                    pose.squashX*=std::max(.025f,std::fabs(std::cos(e*3.14159265f)));
+                } else {
+                    pose.rotation=a.motion.fromAngle+(a.motion.toAngle-a.motion.fromAngle)*e;
+                }
+            }
+        }
+        Paint::drawCard(visual,pose);
+        if(a.debugMode) a.cardHits.push_back(CardHit{idx,visual,pose});
+    }
     bool target(Box b,int cmd) {
         a.targets.push_back({b,cmd});
         return cmd==a.hot;
@@ -208,14 +331,35 @@ protected:
             button({x+291,420,154,48},Confirm,L"确认",true);
         }
     }
+    void debugPopup() {
+        if(!a.debugMenu.open) return;
+        a.targets.clear();
+        const float pw=224,ph=136;
+        float px=std::max(8.f,std::min(1200.f-pw-8.f,a.debugMenu.x+10.f));
+        float py=std::max(84.f,std::min(740.f-ph-8.f,a.debugMenu.y+10.f));
+        rect({px,py+5,pw,ph},0x40000000,16);
+        rect({px,py,pw,ph},0xf5183530,16,0xdcc9a35f,1.4f);
+        rect({px+14,py+14,26,26},0xff0c211f,7,0x80c7a65e,1.1f);
+        diamond(px+27,py+27,4.5f,gold);
+        left(px+50,py+27,L"卡牌调试",17,paper,true);
+        line(px+16,py+46,px+pw-16,py+46,border);
+        Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30};
+        if(a.debugMenu.canFlip) button(b1,DebugFlip,L"Flip  翻牌",false,L"",15,10);
+        else {
+            rect({b1.x,b1.y+3,b1.w,b1.h},0x18000000,10);
+            rect(b1,0xc0142b28,10,0x357f9c93);
+            label(b1.x+b1.w/2,b1.y+b1.h/2,L"Flip  翻牌",15,0x778fa9a2,true);
+        }
+        button(b2,DebugRotate,L"旋转  90°",false,L"",15,10);
+    }
 };
 class Scene : public Stage {
     Session& session;
     View v;
     static constexpr int center=457;
     void poker(float cx,float topY,float scale,int id,bool muted=false,bool hot=false) {
-        drawCard(CardVisual{CardKind::Poker,id,id>=0,false},
-                 CardPose{cx,topY+148*scale/2,scale,hot,muted});
+        sceneCard(CardVisual{CardKind::Poker,id,id>=0,false},
+                  CardPose{cx,topY+148*scale/2,scale,hot,muted});
     }
     void side() {
         rect({914,74,286,666},0xff102424);
@@ -338,6 +482,7 @@ public:
             label(center,102,a.toast,16,dark,true);
         }
         if(a.dialog!=None) modal(session);
+        else if(a.debugMode && a.debugMenu.open) debugPopup();
     }
 };
 
@@ -369,8 +514,8 @@ public:
             star(cardX,385,34,14,8,-1.5707963f,0,tarotGold,1.4f);
             label(cardX,472,L"尚未抽牌",16,dim,true);
         } else {
-            drawCard(CardVisual{CardKind::Tarot,t.card,t.faceUp,t.reversed},
-                     CardPose{cardX,cardY,cardScale});
+            sceneCard(CardVisual{CardKind::Tarot,t.card,t.faceUp,t.reversed},
+                      CardPose{cardX,cardY,cardScale});
         }
 
         rect({660,123,486,570},0x26000000,24);
@@ -411,6 +556,7 @@ public:
             label(600,107,a.toast,16,dark,true);
         }
         if(a.dialog!=None) modal(session);
+        else if(a.debugMode && a.debugMenu.open) debugPopup();
     }
 };
 
@@ -672,6 +818,9 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         InvalidateRect(hwnd,nullptr,FALSE);
         UpdateWindow(hwnd);
         return 0;
+    case WM_RBUTTONUP:
+        if(a.debugRightClick(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))) InvalidateRect(hwnd,nullptr,FALSE);
+        return 0;
     case WM_MOUSEWHEEL:
         if(a.page==Page::Table && a.dialog==None) {
             int limit=std::max(0,int(a.work.active().game().log().size())-8);
@@ -681,6 +830,7 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_KEYDOWN:
         if(wp==VK_ESCAPE && a.dialog!=None) a.run(hwnd,Close);
+        else if(wp==VK_ESCAPE && a.dialog==None && a.debugMenu.open) a.closeDebugMenu();
         else if(a.dialog==None && !(lp&(1<<30))) {
             if(a.page==Page::Main && wp==VK_ESCAPE) a.run(hwnd,OpenExit);
             else if(a.page!=Page::Table && wp==VK_ESCAPE) a.run(hwnd,Back);
@@ -693,16 +843,27 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
-        KillTimer(hwnd,1);
-        a.toast.clear();
-        InvalidateRect(hwnd,nullptr,FALSE);
+        if(wp==2) {
+            if(!a.motion.active) { KillTimer(hwnd,2); return 0; }
+            a.tickMotion(GetTickCount64());
+            if(!a.motion.active) KillTimer(hwnd,2);
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
+        if(wp==1) {
+            KillTimer(hwnd,1);
+            a.toast.clear();
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
         return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
-static int launch(HINSTANCE h,int show,bool demo=false) {
+static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
     App state;
+    state.debugMode=debug;
     if(demo) {
         state.work=Workshop(42);
         state.file+=L".demo";
@@ -722,7 +883,9 @@ static int launch(HINSTANCE h,int show,bool demo=false) {
     RECT rect={0,0,LONG(1200*size),LONG(740*size)};
     AdjustWindowRect(&rect,WS_OVERLAPPEDWINDOW,FALSE);
     int w=rect.right-rect.left,hgt=rect.bottom-rect.top;
-    HWND hwnd=CreateWindowW(wc.lpszClassName,L"桌游工坊  ·  Tabletop Game Workshop",WS_OVERLAPPEDWINDOW,
+    Text title=L"桌游工坊  ·  Tabletop Game Workshop";
+    if(debug) title+=L"  ·  DEBUG";
+    HWND hwnd=CreateWindowW(wc.lpszClassName,title.c_str(),WS_OVERLAPPEDWINDOW,
         (area.left+area.right-w)/2,(area.top+area.bottom-hgt)/2,w,hgt,nullptr,nullptr,h,nullptr);
     if(!hwnd) return 1;
     ShowWindow(hwnd,show);
@@ -739,7 +902,10 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR args,int show) {
     Gdiplus::GdiplusStartupInput input;
     ULONG_PTR token;
     if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return 1;
-    int result=ui::launch(h,show,ui::Text(args)==L"--demo");
+    ui::Text command(args);
+    bool demo=command.find(L"--demo")!=ui::Text::npos;
+    bool debug=command.find(L"--debug")!=ui::Text::npos;
+    int result=ui::launch(h,show,demo,debug);
     Gdiplus::GdiplusShutdown(token);
     return result;
 }

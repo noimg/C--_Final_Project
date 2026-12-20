@@ -43,6 +43,9 @@ static void click(App& a,int cmd) {
     }
     assert(false && "click target not found");
 }
+static bool rightClickLogical(App& a,float x,float y) {
+    return a.debugRightClick(int(a.dx+x*a.scale),int(a.dy+y*a.scale));
+}
 int main() {
     GdiplusStartupInput input;
     ULONG_PTR token;
@@ -152,6 +155,52 @@ int main() {
         assert(t.work.active().game().result()==Playing);
         assert(t.work.active().game().view().tarot[0].card==-1);
         render(t,L"tarot-ready.png");
+    }
+    {
+        App d;
+        d.work=Workshop(42);
+        d.page=Page::Table;
+        d.debugMode=true;
+        assert(d.work.select(2));
+        render(d,L"tarot-ready.png");
+        assert(d.cardHits.empty());
+        click(d,TarotDraw);
+        render(d,L"tarot-drawn.png");
+        assert(d.cardHits.size()==1 && d.cardHits[0].index==0);
+        CardPose startPose=d.cardHits[0].pose;
+        assert(rightClickLogical(d,startPose.cx,startPose.cy));
+        assert(d.debugMenu.open && d.debugMenu.index==0 && d.debugMenu.canFlip);
+        render(d,L"debug-menu.png");
+        click(d,DebugFlip);
+        assert(d.motion.active && d.motion.type==CardMotion::Flip && d.motion.index==0);
+        assert(!d.motion.fromFace && d.motion.toFace);
+        d.advanceMotion(d.motion.duration*0.5f);
+        assert(d.motion.active);
+        render(d,L"debug-flip-mid.png");
+        d.advanceMotion(d.motion.duration);
+        assert(!d.motion.active);
+        render(d,L"debug-flipped.png");
+        assert(d.cardHits.size()==1 && d.cardHits[0].visual.faceUp);
+        assert(!d.work.active().game().view().tarot[0].faceUp);
+
+        assert(rightClickLogical(d,d.cardHits[0].pose.cx,d.cardHits[0].pose.cy));
+        assert(d.debugMenu.open);
+        render(d,L"debug-menu.png");
+        click(d,DebugRotate);
+        assert(d.motion.active && d.motion.type==CardMotion::Rotate && d.motion.index==0);
+        d.advanceMotion(d.motion.duration*0.5f);
+        assert(d.motion.active);
+        render(d,L"debug-rotate-mid.png");
+        d.advanceMotion(d.motion.duration);
+        assert(!d.motion.active);
+        render(d,L"debug-rotated.png");
+        assert(std::fabs(d.cardHits[0].pose.rotation-90.f)<.01f);
+        assert(!rightClickLogical(d,startPose.cx+100.f,startPose.cy+200.f));
+        assert(!d.debugMenu.open);
+        assert(rightClickLogical(d,startPose.cx,startPose.cy));
+        assert(d.debugMenu.open && d.debugMenu.index==0);
+        d.run(nullptr,None);
+        assert(!d.debugMenu.open);
     }
     assert(SetTimer(nullptr,0,500,closeTestWindow));
     assert(ui::launch(GetModuleHandleW(nullptr),SW_HIDE,true)==0 && closed);
