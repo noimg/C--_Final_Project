@@ -213,7 +213,7 @@ int main() {
                       v.tarot[0].card!=v.tarot[1].card && v.tarot[0].card!=v.tarot[2].card &&
                       v.tarot[1].card!=v.tarot[2].card;
         assert(distinct);
-        for(const auto& slot:v.tarot) assert(slot.card>=0 && !slot.faceUp && !slot.reversed);
+        for(const auto& slot:v.tarot) assert(slot.card>=0 && !slot.faceUp);
         assert(v.buttons.size()==1 && v.buttons[0].code==TarotReveal && v.buttons[0].label==L"翻开下一张");
         assert(f.dealMotion.active && f.dealMotion.count==3 && f.dealMotion.stagger>0.f);
         f.advanceDeal(f.dealMotion.duration*0.35f);
@@ -273,6 +273,7 @@ int main() {
         finishDeal(d);
         render(d,L"tarot-drawn.png");
         assert(d.cardHits.size()==1 && d.cardHits[0].index==0);
+        bool hiddenReversed=d.work.active().game().view().tarot[0].reversed;
         CardPose startPose=d.cardHits[0].pose;
         assert(rightClickLogical(d,startPose.cx,startPose.cy));
         assert(d.debugMenu.open && d.debugMenu.index==0 && d.debugMenu.canFlip);
@@ -293,6 +294,7 @@ int main() {
         assert(!d.motion.active);
         render(d,L"debug-flipped.png");
         assert(d.cardHits.size()==1 && d.cardHits[0].visual.faceUp);
+        assert(d.cardHits[0].visual.reversed==hiddenReversed);
         assert(!d.work.active().game().view().tarot[0].faceUp);
 
         assert(rightClickLogical(d,d.cardHits[0].pose.cx,d.cardHits[0].pose.cy));
@@ -319,23 +321,70 @@ int main() {
         assert(!d.motion.active);
         render(d,L"debug-flipped.png");
         assert(std::fabs(d.cardHits[0].pose.rotation)<.01f);
-        assert(rightClickLogical(d,startPose.cx+100.f,startPose.cy+200.f));
-        assert(d.debugMenu.open);
-        render(d,L"debug-menu.png");
-        click(d,DebugMove);
-        assert(d.motion.active && d.motion.type==CardMotion::Move && d.motion.index==0);
-        assert(std::fabs(d.motion.fromDx)>1.f && std::fabs(d.motion.fromDy)>1.f && d.motion.fromScale<1.f);
-        d.advanceMotion(d.motion.duration*0.35f);
-        assert(d.motion.active);
-        render(d,L"debug-move-mid.png");
-        d.advanceMotion(d.motion.duration);
-        assert(!d.motion.active);
-        render(d,L"debug-flipped.png");
-        assert(std::fabs(d.cardHits[0].pose.cx-startPose.cx)<.01f);
-        assert(std::fabs(d.cardHits[0].pose.cy-startPose.cy)<.01f);
-        assert(std::fabs(d.cardHits[0].pose.scale-startPose.scale)<.01f);
+
+        CardPose beforeDrag=d.cardHits[0].pose;
+        int px=int(d.dx+beforeDrag.cx*d.scale),py=int(d.dy+beforeDrag.cy*d.scale);
+        assert(d.debugPointerDown(px,py));
+        assert(d.debugDrag.pressed && !d.debugDrag.dragging && d.debugDrag.index==0);
+        assert(d.debugPointerMove(px+3,py+1));
+        assert(!d.debugDrag.dragging);
+        assert(d.debugPointerMove(px+80,py+40));
+        assert(d.debugDrag.dragging);
+        d.debugPointerUp(nullptr);
+        assert(!d.debugDrag.pressed && !d.debugDrag.dragging);
+        render(d,L"debug-dragged.png");
+        assert(std::fabs(d.cardHits[0].pose.cx-(beforeDrag.cx+80.f))<.01f);
+        assert(std::fabs(d.cardHits[0].pose.cy-(beforeDrag.cy+40.f))<.01f);
+        assert(d.cardHits[0].visual.faceUp);
+        assert(rightClickLogical(d,d.cardHits[0].pose.cx,d.cardHits[0].pose.cy));
+        assert(d.debugMenu.open && d.debugMenu.index==0);
         d.run(nullptr,None);
         assert(!d.debugMenu.open);
+    }
+    {
+        App z;
+        z.work=Workshop(42);
+        z.page=Page::Table;
+        z.debugMode=true;
+        assert(z.work.select(2));
+        assert(z.work.active().deal(42,1));
+        render(z,L"tarot3-ready.png");
+        click(z,TarotDraw);
+        finishDeal(z);
+        render(z,L"tarot3-drawn.png");
+        assert(z.cardHits.size()==3 && z.debugOrder.size()==3);
+        assert(z.cardHits[0].index==0 && z.cardHits[1].index==1 && z.cardHits[2].index==2);
+
+        assert(z.debugRaiseOne(0) && z.debugRaiseOne(0));
+        assert(z.debugOrder[1]==2 && z.debugOrder[2]==0);
+        render(z,L"tarot3-drawn.png");
+        assert(z.cardHits.back().index==0);
+        assert(z.debugLowerOne(0));
+        assert(z.debugOrder[1]==0 && z.debugOrder[2]==2);
+        render(z,L"tarot3-drawn.png");
+        assert(z.cardHits.back().index==2);
+
+        assert(z.debugPointerDown(int(z.dx+350*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugPointerMove(int(z.dx+600*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugDrag.dragging);
+        z.debugPointerUp(nullptr);
+        render(z,L"debug-dragged.png");
+        assert(z.debugOrder[2]==1 && z.cardHits.back().index==1);
+        assert(std::fabs(z.cardHits.back().pose.cx-600.f)<.01f);
+
+        assert(rightClickLogical(z,600.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==1);
+        render(z,L"debug-menu.png");
+        click(z,DebugLayerDown);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder[2]==2 && z.cardHits.back().index==2);
+
+        assert(rightClickLogical(z,660.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==1);
+        render(z,L"debug-menu.png");
+        click(z,DebugLayerUp);
+        render(z,L"debug-dragged.png");
+        assert(z.debugOrder[2]==1 && z.cardHits.back().index==1);
     }
     {
         App s;

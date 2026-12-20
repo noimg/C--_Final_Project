@@ -13,21 +13,21 @@ static const float kDealSpeedScale[5]={0.80f,0.90f,1.00f,1.10f,1.25f};
 static const int kFlipSpeedMs[5]={350,425,500,575,650};
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
-    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,DebugMove,
-    SwitchOne=410,SwitchThree=411,TarotFocus=420,OpenSettings=430,ToggleReduceMotion=431,ResetSettings=432
+    OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,
+    SwitchOne=410,SwitchThree=411,TarotFocus=420,OpenSettings=430,ToggleReduceMotion=431,ResetSettings=432,
+    DebugLayerUp=440,DebugLayerDown=441
 };
 enum class Page { Main,Select,History,Table,Settings };
 struct Target { Box box; int cmd; };
 struct CardHit { int index; CardVisual visual; CardPose pose; };
-struct DebugOverride { bool flipped=false; float rotation=0; };
+struct DebugOverride { bool flipped=false; float rotation=0; float dx=0,dy=0; };
 struct CardMotion {
-    enum Type { Flip,Rotate,Move };
+    enum Type { Flip,Rotate };
     Type type=Flip;
     bool active=false;
     int index=-1;
     bool fromFace=false,toFace=false;
     float fromAngle=0,toAngle=0;
-    float fromDx=0,fromDy=0,fromScale=1,fromRotation=0;
     float elapsed=0,duration=1;
     unsigned long long lastTick=0;
 };
@@ -41,6 +41,11 @@ struct DealMotion {
     unsigned long long lastTick=0;
 };
 struct DebugMenuState { bool open=false; int index=-1; float x=0,y=0; bool canFlip=false; };
+struct DebugDrag {
+    bool pressed=false,dragging=false;
+    int index=-1,pendingCommand=None;
+    float startLX=0,startLY=0,grabX=0,grabY=0,baseCx=0,baseCy=0,halfW=0,halfH=0;
+};
 static std::string trimSetting(const std::string& s) {
     size_t a=0,b=s.size();
     while(a<b && (s[a]==' ' || s[a]=='\t' || s[a]=='\r' || s[a]=='\n')) ++a;
@@ -97,7 +102,9 @@ struct App {
     std::vector<CardHit> cardHits;
     int cardSequence=0;
     std::map<int,DebugOverride> debugOverrides;
+    std::vector<int> debugOrder;
     DebugMenuState debugMenu;
+    DebugDrag debugDrag;
     CardMotion motion;
     DealMotion dealMotion;
     float scale=1,dx=0,dy=0;
@@ -279,7 +286,8 @@ struct App {
         if(hwnd) SetTimer(hwnd,2,16,nullptr);
     }
     bool debugRightClick(int windowX,int windowY) {
-        if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active) return false;
+        if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
+           debugDrag.pressed || debugDrag.dragging) return false;
         float lx=(windowX-dx)/scale,ly=(windowY-dy)/scale;
         for(auto it=cardHits.rbegin();it!=cardHits.rend();++it)
             if(cardContains(it->pose,it->visual.kind,lx,ly)) {
@@ -293,13 +301,44 @@ struct App {
         if(debugMenu.open) { closeDebugMenu(); return true; }
         return false;
     }
+    void debugEnsureOrder() {
+        for(const auto& h:cardHits)
+            if(std::find(debugOrder.begin(),debugOrder.end(),h.index)==debugOrder.end())
+                debugOrder.push_back(h.index);
+    }
+    bool debugRaiseOne(int index) {
+        debugEnsureOrder();
+        auto it=std::find(debugOrder.begin(),debugOrder.end(),index);
+        if(it==debugOrder.end()) return false;
+        auto next=it;
+        ++next;
+        if(next==debugOrder.end()) return false;
+        std::iter_swap(it,next);
+        return true;
+    }
+    bool debugLowerOne(int index) {
+        debugEnsureOrder();
+        auto it=std::find(debugOrder.begin(),debugOrder.end(),index);
+        if(it==debugOrder.end() || it==debugOrder.begin()) return false;
+        std::iter_swap(it,it-1);
+        return true;
+    }
+    void debugBringToTop(int index) {
+        debugEnsureOrder();
+        auto it=std::find(debugOrder.begin(),debugOrder.end(),index);
+        if(it!=debugOrder.end()) debugOrder.erase(it);
+        debugOrder.push_back(index);
+    }
     void debugAction(HWND hwnd,int cmd) {
         debugMenu.open=false;
         if(!debugMode || motion.active || dealMotion.active) return;
-        if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW && cmd!=DebugMove) return;
+        if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW &&
+           cmd!=DebugLayerUp && cmd!=DebugLayerDown) return;
         const CardHit* hit=nullptr;
         for(const auto& h:cardHits) if(h.index==debugMenu.index) { hit=&h; break; }
         if(!hit) return;
+        if(cmd==DebugLayerUp) { debugRaiseOne(hit->index); return; }
+        if(cmd==DebugLayerDown) { debugLowerOne(hit->index); return; }
         if(cmd==DebugFlip && hit->visual.kind==CardKind::Poker && hit->visual.id<0) return;
         DebugOverride& ov=debugOverrides[hit->index];
         if(cmd==DebugFlip) {
@@ -313,7 +352,7 @@ struct App {
             motion.duration=float(flipSpeedMs());
             motion.lastTick=GetTickCount64();
             motion.active=true;
-        } else if(cmd==DebugRotateCW || cmd==DebugRotateCCW) {
+        } else {
             float turn=cmd==DebugRotateCW?90.f:-90.f;
             float from=hit->pose.rotation;
             ov.rotation+=turn;
@@ -325,22 +364,73 @@ struct App {
             motion.duration=260.f;
             motion.lastTick=GetTickCount64();
             motion.active=true;
-        } else {
-            // Preview Move using the generic ease-out slide-in: start from a
-            // nearby lift position and settle on the current target pose.
-            float dir=hit->pose.cx<600.f?1.f:-1.f;
-            motion.type=CardMotion::Move;
-            motion.index=hit->index;
-            motion.fromDx=dir*170.f;
-            motion.fromDy=-70.f;
-            motion.fromScale=.86f;
-            motion.fromRotation=-5.f;
-            motion.elapsed=0;
-            motion.duration=280.f;
-            motion.lastTick=GetTickCount64();
-            motion.active=true;
         }
         if(hwnd) SetTimer(hwnd,2,16,nullptr);
+    }
+    void debugCancelDrag() {
+        debugDrag.pressed=false;
+        debugDrag.dragging=false;
+        debugDrag.index=-1;
+        debugDrag.pendingCommand=None;
+    }
+    bool debugPointerDown(int windowX,int windowY) {
+        if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
+           debugMenu.open || debugDrag.pressed) return false;
+        const float s=scale>0?scale:1.f;
+        float lx=(windowX-dx)/s,ly=(windowY-dy)/s;
+        const CardHit* hit=nullptr;
+        for(auto it=cardHits.rbegin();it!=cardHits.rend();++it)
+            if(cardContains(it->pose,it->visual.kind,lx,ly)) { hit=&*it; break; }
+        if(!hit) return false;
+        float w=hit->visual.kind==CardKind::Poker?106.f:250.f;
+        float h=hit->visual.kind==CardKind::Poker?148.f:430.f;
+        float angle=hit->pose.rotation*3.14159265f/180.f;
+        float c=std::fabs(std::cos(angle)),n=std::fabs(std::sin(angle));
+        debugDrag.halfW=(c*w+n*h)*.5f*hit->pose.scale;
+        debugDrag.halfH=(n*w+c*h)*.5f*hit->pose.scale;
+        float oldDx=0,oldDy=0;
+        auto ov=debugOverrides.find(hit->index);
+        if(ov!=debugOverrides.end()) { oldDx=ov->second.dx; oldDy=ov->second.dy; }
+        debugDrag.baseCx=hit->pose.cx-oldDx;
+        debugDrag.baseCy=hit->pose.cy-oldDy;
+        debugDrag.grabX=lx-hit->pose.cx;
+        debugDrag.grabY=ly-hit->pose.cy;
+        debugDrag.startLX=lx;
+        debugDrag.startLY=ly;
+        debugDrag.index=hit->index;
+        debugDrag.pendingCommand=locate(windowX,windowY);
+        debugDrag.pressed=true;
+        debugDrag.dragging=false;
+        return true;
+    }
+    bool debugPointerMove(int windowX,int windowY) {
+        if(!debugDrag.pressed) return false;
+        const float s=scale>0?scale:1.f;
+        float lx=(windowX-dx)/s,ly=(windowY-dy)/s;
+        if(!debugDrag.dragging) {
+            float ax=lx-debugDrag.startLX,ay=ly-debugDrag.startLY;
+            if(ax*ax+ay*ay<25.f) return true;
+            debugDrag.dragging=true;
+            debugBringToTop(debugDrag.index);
+        }
+        float cx=lx-debugDrag.grabX,cy=ly-debugDrag.grabY;
+        float loX=debugDrag.halfW,hiX=1200.f-debugDrag.halfW;
+        if(loX>hiX) { loX=hiX=600.f; }
+        float loY=debugDrag.halfH,hiY=740.f-debugDrag.halfH;
+        if(loY>hiY) { loY=hiY=370.f; }
+        cx=std::max(loX,std::min(hiX,cx));
+        cy=std::max(loY,std::min(hiY,cy));
+        DebugOverride& ov=debugOverrides[debugDrag.index];
+        ov.dx=cx-debugDrag.baseCx;
+        ov.dy=cy-debugDrag.baseCy;
+        return true;
+    }
+    void debugPointerUp(HWND hwnd) {
+        if(!debugDrag.pressed && !debugDrag.dragging) return;
+        bool wasDragging=debugDrag.dragging;
+        int cmd=debugDrag.pendingCommand;
+        debugCancelDrag();
+        if(!wasDragging && cmd!=None) run(hwnd,cmd);
     }
     void openSelect(bool history) {
         historyMode=history;
@@ -371,7 +461,8 @@ struct App {
             if(debugMenu.open) closeDebugMenu();
             return;
         }
-        if(cmd==DebugFlip || cmd==DebugRotateCW || cmd==DebugRotateCCW || cmd==DebugMove) { debugAction(hwnd,cmd); return; }
+        if(cmd==DebugFlip || cmd==DebugRotateCW || cmd==DebugRotateCCW ||
+           cmd==DebugLayerUp || cmd==DebugLayerDown) { debugAction(hwnd,cmd); return; }
         if(cmd>=TarotFocus && cmd<=TarotFocus+2) {
             if(page==Page::Table) tarotFocus=cmd-TarotFocus;
             return;
@@ -379,6 +470,7 @@ struct App {
         if(debugMode) {
             closeDebugMenu();
             debugOverrides.clear();
+            debugOrder.clear();
         }
         if(motion.active) {
             motion.active=false;
@@ -527,7 +619,9 @@ struct App {
 };
 class Stage : public Paint {
 protected:
+    struct DebugDraw { int index; CardVisual visual; CardPose pose; };
     App& a;
+    std::vector<DebugDraw> debugDraws;
     explicit Stage(App& app,Graphics& graphics) : Paint(graphics),a(app) {
         a.cardHits.clear();
         a.cardSequence=0;
@@ -543,6 +637,8 @@ protected:
             if(it!=a.debugOverrides.end()) {
                 visual.faceUp=visual.faceUp!=it->second.flipped;
                 pose.rotation+=it->second.rotation;
+                pose.cx+=it->second.dx;
+                pose.cy+=it->second.dy;
             }
         }
         if(a.motion.active && a.motion.index==idx) {
@@ -554,14 +650,8 @@ protected:
                 pose.squashX*=std::max(.012f,std::fabs(std::cos(angle)));
                 pose.lift=std::sin(angle);
                 pose.sheen=e;
-            } else if(a.motion.type==CardMotion::Rotate) {
-                pose.rotation=a.motion.fromAngle+(a.motion.toAngle-a.motion.fromAngle)*e;
             } else {
-                float out=1.f-std::pow(1.f-t,3);
-                pose.cx+=a.motion.fromDx*(1.f-out);
-                pose.cy+=a.motion.fromDy*(1.f-out);
-                pose.scale*=a.motion.fromScale+(1.f-a.motion.fromScale)*out;
-                pose.rotation+=a.motion.fromRotation*(1.f-out);
+                pose.rotation=a.motion.fromAngle+(a.motion.toAngle-a.motion.fromAngle)*e;
             }
         }
         if(a.dealMotion.active && dealOrder>=0) {
@@ -589,8 +679,31 @@ protected:
                 pose.sheen=fe;
             }
         }
+        if(a.debugMode) {
+            debugDraws.push_back({idx,visual,pose});
+            return;
+        }
         Paint::drawCard(visual,pose);
-        if(a.debugMode) a.cardHits.push_back(CardHit{idx,visual,pose});
+    }
+    void flushDebugCards() {
+        if(!a.debugMode) return;
+        std::vector<int> order;
+        for(int idx:a.debugOrder) {
+            for(const auto& c:debugDraws)
+                if(c.index==idx) { order.push_back(idx); break; }
+        }
+        for(const auto& c:debugDraws)
+            if(std::find(order.begin(),order.end(),c.index)==order.end()) order.push_back(c.index);
+        a.debugOrder=order;
+        std::sort(debugDraws.begin(),debugDraws.end(),[&order](const DebugDraw& x,const DebugDraw& y){
+            return std::find(order.begin(),order.end(),x.index)-order.begin() <
+                   std::find(order.begin(),order.end(),y.index)-order.begin();
+        });
+        for(const auto& c:debugDraws) {
+            Paint::drawCard(c.visual,c.pose);
+            a.cardHits.push_back(CardHit{c.index,c.visual,c.pose});
+        }
+        debugDraws.clear();
     }
     bool target(Box b,int cmd) {
         if(a.motion.active || a.dealMotion.active) return false;
@@ -672,7 +785,7 @@ protected:
     void debugPopup() {
         if(!a.debugMenu.open) return;
         a.targets.clear();
-        const float pw=224,ph=212;
+        const float pw=224,ph=250;
         float px=std::max(8.f,std::min(1200.f-pw-8.f,a.debugMenu.x+10.f));
         float py=std::max(84.f,std::min(740.f-ph-8.f,a.debugMenu.y+10.f));
         rect({px,py+5,pw,ph},0x40000000,16);
@@ -681,7 +794,8 @@ protected:
         diamond(px+27,py+27,4.5f,gold);
         left(px+50,py+27,L"卡牌调试",17,paper,true);
         line(px+16,py+46,px+pw-16,py+46,border);
-        Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30},b3={px+14,py+130,pw-28,30},b4={px+14,py+168,pw-28,30};
+        Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30},b3={px+14,py+130,pw-28,30},
+            b4={px+14,py+168,pw-28,30},b5={px+14,py+206,pw-28,30};
         if(a.debugMenu.canFlip) button(b1,DebugFlip,L"Flip  翻牌",false,L"",15,10);
         else {
             rect({b1.x,b1.y+3,b1.w,b1.h},0x18000000,10);
@@ -690,7 +804,8 @@ protected:
         }
         button(b2,DebugRotateCW,L"顺时针旋转 90°",false,L"",15,10);
         button(b3,DebugRotateCCW,L"逆时针旋转 90°",false,L"",15,10);
-        button(b4,DebugMove,L"Move  移动",false,L"",15,10);
+        button(b4,DebugLayerUp,L"上移一层",false,L"",15,10);
+        button(b5,DebugLayerDown,L"下移一层",false,L"",15,10);
     }
 };
 class Scene : public Stage {
@@ -841,6 +956,7 @@ public:
                 }
             }
         }
+        flushDebugCards();
         if(!a.toast.empty()) {
             rect({300,81,314,43},0xfff9e9c8,18);
             label(center,102,a.toast,16,dark,true);
@@ -1005,6 +1121,7 @@ public:
         }
         label(600,706,three?L"过去 / 现在 / 未来  ·  三张牌阵  ·  不计胜负  ·  进度需手动保存":
                              L"单张指引  ·  解读型牌阵  ·  不计胜负  ·  进度需手动保存",13,dim);
+        flushDebugCards();
         if(!a.toast.empty()) {
             rect({443,86,314,43},0xfff9e9c8,18);
             label(600,107,a.toast,16,dark,true);
@@ -1352,6 +1469,12 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         }
+        if(a.debugDrag.pressed) {
+            a.debugPointerMove(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
+            SetCursor(LoadCursor(nullptr,IDC_SIZEALL));
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
         int cmd=a.locate(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
         SetCursor(LoadCursor(nullptr,cmd==None?IDC_ARROW:IDC_HAND));
         if(cmd!=a.hot) { a.hot=cmd; InvalidateRect(hwnd,nullptr,FALSE); }
@@ -1360,6 +1483,11 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_LBUTTONDOWN: {
         int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
         if(a.settingsPointerDown(x,y)) {
+            SetCapture(hwnd);
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
+        if(a.debugPointerDown(x,y)) {
             SetCapture(hwnd);
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
@@ -1376,9 +1504,17 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         }
+        if(a.debugDrag.pressed) {
+            a.debugPointerUp(hwnd);
+            ReleaseCapture();
+            InvalidateRect(hwnd,nullptr,FALSE);
+            UpdateWindow(hwnd);
+            return 0;
+        }
         return DefWindowProcW(hwnd,msg,wp,lp);
     case WM_CAPTURECHANGED:
         a.settingsPointerUp();
+        a.debugCancelDrag();
         return 0;
     case WM_RBUTTONUP:
         if(a.debugRightClick(GET_X_LPARAM(lp),GET_Y_LPARAM(lp))) InvalidateRect(hwnd,nullptr,FALSE);
@@ -1391,6 +1527,12 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_KEYDOWN:
+        if(wp==VK_ESCAPE && a.debugDrag.pressed) {
+            a.debugCancelDrag();
+            ReleaseCapture();
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
         if(wp==VK_ESCAPE && a.dialog!=None) a.run(hwnd,Close);
         else if(wp==VK_ESCAPE && a.dialog==None && a.debugMenu.open) a.closeDebugMenu();
         else if(a.dialog==None && !(lp&(1<<30))) {

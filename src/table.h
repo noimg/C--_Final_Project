@@ -84,6 +84,8 @@ enum Outcome { Playing, Won, Draw, Lost, Completed };
 struct Action { int code; Text label; };
 struct TarotPlacementView {
     int card; bool faceUp; bool reversed;
+    // reversed is the card's actual dealt orientation; faceUp controls whether
+    // that orientation is currently shown.
     TarotPlacementView(int c=-1,bool up=false,bool rev=false) : card(c),faceUp(up),reversed(rev) {}
 };
 struct View {

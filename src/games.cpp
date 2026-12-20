@@ -254,7 +254,7 @@ public:
         View v;
         bool drawn=false,all=true;
         for(const Slot& s:slots_) {
-            v.tarot.push_back({s.card,s.revealed,s.revealed && s.reversed});
+            v.tarot.push_back({s.card,s.revealed,s.reversed});
             if(s.card>=0) drawn=true;
             if(s.card<0 || !s.revealed) all=false;
         }

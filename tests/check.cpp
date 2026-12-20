@@ -139,11 +139,12 @@ int main(int argc,char** argv) {
     tok=tok && tarot.act(TarotDraw);
     View drawn=tarot.game().view();
     tok=tok && drawn.tarot.size()==1 && drawn.tarot[0].card>=0 && !drawn.tarot[0].faceUp &&
-             !drawn.tarot[0].reversed && drawn.buttons.size()==1 && drawn.buttons[0].code==TarotReveal;
+             drawn.buttons.size()==1 && drawn.buttons[0].code==TarotReveal;
     tok=tok && unchanged(tarot,TarotDraw) && unchanged(tarot,Stand);
     tok=tok && tarot.act(TarotReveal) && tarot.game().result()==Completed;
     tok=tok && tarot.game().view().tarot[0].faceUp && tarot.game().view().tarot[0].card==drawn.tarot[0].card;
     bool shownReversed=tarot.game().view().tarot[0].reversed;
+    tok=tok && drawn.tarot[0].reversed==shownReversed;
     tok=tok && unchanged(tarot,TarotReveal) && unchanged(tarot,TarotDraw) && unchanged(tarot,Next) &&
              tarot.stats().total()==0;
     std::string encoded=tarot.encode();
@@ -209,7 +210,7 @@ int main(int argc,char** argv) {
     for(size_t i=0;spreadOk && i<drawn3.tarot.size();++i) {
         seen3.insert(drawn3.tarot[i].card);
         spreadOk=drawn3.tarot[i].card>=0 && drawn3.tarot[i].card<22 &&
-                 !drawn3.tarot[i].faceUp && !drawn3.tarot[i].reversed;
+                 !drawn3.tarot[i].faceUp;
     }
     spreadOk=spreadOk && seen3.size()==3 && !three.game().log().empty() &&
              three.game().log().back()==L"抽出三张牌，背面朝上";
@@ -222,13 +223,12 @@ int main(int argc,char** argv) {
         if(!spreadOk) break;
         View cur=three.game().view();
         spreadOk=cur.tarot.size()==3 && cur.banner==L"过去 / 现在 / 未来";
+        if(round==1) for(int i=0;i<3;++i) actual3[i]=cur.tarot[i].reversed;
         for(int i=0;spreadOk && i<3;++i) {
             bool open=i<round;
             spreadOk=cur.tarot[i].card==drawn3.tarot[i].card &&
                      cur.tarot[i].faceUp==open &&
-                     (open || !cur.tarot[i].reversed);
-            if(i==round-1) actual3[i]=cur.tarot[i].reversed;
-            else if(open) spreadOk=spreadOk && cur.tarot[i].reversed==actual3[i];
+                     cur.tarot[i].reversed==actual3[i];
         }
         spreadOk=spreadOk && three.game().result()==(round<3 ? Playing : Completed) &&
                  three.game().log().size()==size_t(2+round);
