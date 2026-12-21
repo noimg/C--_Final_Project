@@ -1,14 +1,14 @@
 # AI 使用与来源记录
 
-本版本使用 OpenAI Codex 辅助完成。需求来自项目根目录 requirements.md 和用户对两款卡牌游戏及桌面界面的要求。未提供团队成员姓名和个人分工，表中成员栏请按实际参与情况补写。
+本项目初版（v2 架构）使用 OpenAI Codex 辅助完成。需求来自项目根目录 `requirements.md`；当前版本包含 21 点、王牌争夺和塔罗指引三种玩法及桌面界面。2026-12-20 晚至 12-21 的塔罗、发牌动画、设置与调试更新由林扬阳提交；2026-12-21 的文档交叉核对与修订使用 DeepSeek Harness 辅助。下表按 Git 提交和文件归属整理，成员本人仍应核对并补充各自实际接受的帮助。
 
 |成员|任务或文件|工具或来源|已经执行的核验|
 |---|---|---|---|
-|待填写|src/table.h、table.cpp|Codex 辅助设计并实现牌堆、会话与存档，使用 C++ 标准库与 Windows 文件接口|测试 01、02、04、08 至 10，覆盖损坏存档和跨进程恢复|
-|待填写|src/games.cpp|Codex 按简化 21 点规则及本项目设计的王牌争夺规则实现|测试 03、05 至 07、11，核对得分与拒绝行为|
-|待填写|src/gui.cpp、paint.h|Codex 实现 Win32 窗口和 GDI+ 自绘界面，使用 Windows 系统字体与图标字形|测试 12，查看固定牌局图像及缩放结果|
-|待填写|脚本、tests、README 和课程材料|Codex 编写脚本、测试及文档，英文演示稿依据源码绘制类图，封面取自项目的星星牌图案|用 Windows g++ 重建，运行合并后的模型、界面及塔罗检查，检查演示稿渲染和讲者备注|
+|Noimg（Jiajie He，Git 署名）|初版架构与实现：`src/table.h`、`table.cpp`、`games.cpp`、`gui.cpp`、`paint.h`；初版 `tests/`、`README.md`、`test.bat`；英文架构稿 `docs/Demo.pptx`|OpenAI Codex 辅助；C++11 标准库、Win32 API、GDI+|初版在 Windows g++ 下重建并运行测试；提交 `4b56b0e` 精简了 README、合并测试脚本并改版演示稿|
+|林扬阳|塔罗玩法与模型扩展：`TarotCard`、`TarotGame` 的单张/三张牌阵、正逆位、`Session` 模式、存档重放与旧档迁移|C++11 标准库、GDI+；提交 `bf77a30`、`6757b48`、`0ddc889`、`0a21374`、`b8893f8`|测试 13、15、16；64 个种子的正逆位与 32 个种子的三张牌阵检查通过|
+|林扬阳|发牌、动画、设置与调试交互：`src/gui.cpp`、`paint.h`、`games.cpp`、`table.h`、`table.cpp`，及对应 `tests/check.cpp`、`tests/visual.cpp`、`README.md`、`docs/TESTS.md`、`docs/FLIP.md`|C++11 标准库、Win32 API、GDI+；提交 `b483d49`、`10794e7`、`831b84a`、`b4786c2`、`b8893f8`、`c6d081c`、`067c935`|测试 02、12、17；2026-12-21 构建并运行 `.\test.bat`，模型 16 项 + 界面 1 项（01–17）全部通过；界面测试生成 41 张 PNG，塔罗预览另生成 2 张|
+|林扬阳|文档核对与修订：`docs/SOURCES.md`、`docs/FLIP.md`、`docs/Demo.pptx`；复核 `README.md` 与 `docs/TESTS.md`|DeepSeek Harness 辅助对照 HEAD 源码、讲者备注和测试记录|全部本地 Markdown 链接存在；核对 PPT 的 App→Workshop→Session→Game 所有权链、`WORKSHOP-4` 与 `StartDeal` 流程；测试编号 01–17 与当前文档一致|
 
-本次实现没有复制外部项目源码、下载牌面图片或引入第三方游戏引擎。牌面、背纹和桌布由本项目代码生成。洗牌使用 Fisher–Yates 算法，随机数由标准库 std::mt19937 提供。程序链接 Windows 系统组件和 MinGW-w64 运行库。没有使用真实玩家资料。
+本次实现没有复制外部项目源码、下载牌面图片或引入第三方游戏引擎。牌面、背纹和桌布由本项目代码生成。洗牌使用 Fisher–Yates 算法，随机数由标准库 `std::mt19937` 提供；塔罗正逆位由同一种子派生的独立随机序列决定。程序链接 Windows 系统组件和 MinGW-w64 运行库。没有使用真实玩家资料。演示稿封面取自本项目的星星牌图案 `docs/tarot-star.png`。
 
-每位成员应补记本人实际修改、核验结果及另行接受的帮助，按课程要求独立完成手写伪代码和同伴评审。此表没有代填个人贡献。
+个人贡献页由各成员按课程要求本人手写伪代码并填写同伴评审，不属于本表可代填的内容。

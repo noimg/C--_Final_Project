@@ -2,3 +2,9 @@
 /CardWorkshop.exe
 /workshop.sav*
 /CardWorkshop.zip
+
+# 个人贡献页由每位成员单独提交，不进入团队仓库
+/docs/个人贡献页_*.docx
+/docs/个人贡献页_*.pdf
+# WPS 临时锁文件
+/docs/~$*
