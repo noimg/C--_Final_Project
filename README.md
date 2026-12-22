@@ -1,50 +1,77 @@
 # 桌游工坊（Tabletop Game Workshop）
 
-桌游工坊是一款基于 C++11 和 Win32 的 Windows 离线桌游模拟器，提供 21 点、王牌争夺和塔罗指引三种玩法。每张牌桌独立保留进度，切换回来就能继续上一局。
+用 C++11 和 Win32 开发的 Windows 离线桌游。三张牌桌各自保留进度，切换后可继续上一局。
 
-![桌游工坊的游戏选择界面](docs/select.png)
+![游戏选择界面](docs/select.png)
 
-## 三种玩法
-
-| 玩法 | 规则简介 |
+| 玩法 | 核心规则 |
 | --- | --- |
-| [21 点](docs/blackjack.png) | 选择要牌或停牌，在不超过 21 点的前提下尽量比庄家更接近 21 点。A 可算作 1 点或 11 点。 |
-| [王牌争夺](docs/trump.png) | 你和电脑各持八张牌。跟牌时必须跟同花色，缺门时可用王牌压过其他花色。前七轮各 1 分，末轮 2 分，总分高者获胜。 |
-| [塔罗指引](docs/tarot3-future.png) | 从 22 张大阿卡纳中抽取单张牌，或按「过去、现在、未来」依次翻开三张牌，查看每张牌的正逆位和对应关键词。 |
-
-所有牌面和牌背均由 GDI+ 绘制，无需额外的图片资源。可查看[完整塔罗牌面预览](docs/tarot-preview.png)。
+| [21 点](docs/blackjack.png) | 要牌或停牌，尽量比庄家更接近 21 点且不爆牌。A 算 1 或 11 点。 |
+| [王牌争夺](docs/trump.png) | 每人八张牌，优先跟同花色，缺门可出王牌。前七轮各 1 分，末轮 2 分，总分高者胜。 |
+| [塔罗指引](docs/tarot3-future.png) | 抽一张牌，或按「过去、现在、未来」翻开三张牌，查看正逆位和关键词。 |
 
 ## 快速开始
 
-在 64 位 Windows 10/11 上，双击 `CardWorkshop.exe`，点击「开始游戏」并选择玩法。21 点和王牌争夺首次进入牌桌时会显示「等待发牌」，点击「开始发牌」后所有牌先以背面从牌堆依次滑入自己的位置；落位后，需要公开的牌（21 点的玩家手牌和庄家明牌、王牌争夺的指示牌和玩家手牌）会在原地翻开，庄家暗牌和电脑手牌保持背面，全部完成后才解锁操作。塔罗点击「抽取一张 / 抽取三张」时同样播放背面牌从下方滑入牌位的动画，之后由玩家点击翻开。
+在 64 位 Windows 10/11 上，从 [GitHub Releases](https://github.com/noimg/C--_Final_Project/releases/latest) 下载最新版 [CardWorkshop.exe](https://github.com/noimg/C--_Final_Project/releases/latest/download/CardWorkshop.exe)，双击即可运行。
 
-主界面的「设置」可以分别调整发牌速度和翻牌速度，两者都是五档吸附滑块：发牌速度覆盖 `0.80×–1.25×`，同时缩放单张滑入时长和错峰间隔；翻牌速度覆盖 `350–650 ms`，影响塔罗翻开、落位翻牌与调试 Flip。还可以开启「减少动态效果」，让普通发牌和翻开直接显示最终状态；调试菜单的 Flip、旋转、移动仍可预览动画。设置保存在程序目录下独立的 `settings.cfg`，不与 `workshop.sav` 绑定。
+点击「开始游戏」选择牌桌。扑克玩法点击「开始发牌」，塔罗玩法选择抽牌数量后点击翻牌。
 
-如需从源码编译，请先安装 MinGW-w64（含 g++），将其 `bin` 目录加入 `PATH`，然后在项目根目录打开 PowerShell，依次运行以下命令。
+- 点击顶部标签切换牌桌，按 `F1` 查看规则。大厅的「历史记录」可查看本局操作和扑克战绩。
+- 按 `Ctrl+S` 覆盖保存所有牌桌到 `workshop.sav`，按 `Ctrl+O` 读档。**退出时不会自动保存。**
+
+从源码编译时，安装 MinGW-w64 并将其 `bin` 目录加入 `PATH`，在项目根目录用 PowerShell 运行以下命令。
 
 ```powershell
 .\build.bat
 .\CardWorkshop.exe
 ```
 
-- **切换牌桌**　点击顶部标签切换玩法，按 `F1` 查看当前规则。
-- **查看记录**　从大厅进入「历史记录」，可查看各桌的本局操作。两款扑克游戏还会统计胜平负和胜率，塔罗指引则展示当前牌面。
-- **保存与读档**　按 `Ctrl+S` 将所有牌桌的进度和战绩保存到程序目录下的 `workshop.sav`，按 `Ctrl+O` 读档。每次保存都会覆盖旧档，**退出时不会自动保存**。
-
 ## 项目结构
 
-| 核心类 | 职责 |
-| --- | --- |
-| `Card`、`PokerCard`、`TarotCard`、`Deck<CardT>` | 定义卡牌接口和两种牌型。牌堆模板按值保存卡牌，负责洗牌与抽牌。 |
-| `Game`、`PokerGame`、`Blackjack`、`Trump`、`TarotGame` | `Game` 定义操作和牌桌视图接口。两种扑克玩法通过 `PokerGame` 共用牌堆和手牌管理，`TarotGame` 独立处理牌阵和正逆位。 |
-| `Session`、`Workshop` | 每个 `Session` 通过 `unique_ptr` 独占一局游戏，记录有效操作和战绩。`Workshop` 持有所有牌桌的 `Session`，统一管理切换和存档。 |
-| `App`、`Stage`、`Paint` | `App` 持有 `Workshop` 并处理窗口消息，`Stage` 管理界面交互区域，`Paint` 绘制文字与卡牌。 |
+`App` 处理窗口消息，`Workshop` 管理牌桌和存档。每张牌桌的 `Session` 用 `std::unique_ptr<Game>` 独占当前游戏，通过虚函数 `act()` 执行操作、`view()` 获取界面数据。
+
+```mermaid
+classDiagram
+    direction TB
+    App *-- Workshop
+    Workshop *-- "1..*" Session
+    Session *-- Game
+    class Game {
+        <<abstract>>
+        +act(int code) bool
+        +view() View
+    }
+    Game <|-- PokerGame
+    Game <|-- TarotGame
+    PokerGame <|-- Blackjack
+    PokerGame <|-- Trump
+
+    class Deck~CardT~
+    PokerGame *-- Deck : PokerCard
+    TarotGame *-- Deck : TarotCard
+    Deck ..> PokerCard
+    Deck ..> TarotCard
+    PokerCard --|> Card
+    TarotCard --|> Card
+    class Card {
+        <<abstract>>
+        +typeKey() string
+        +name() Text
+    }
+
+    Stage ..> App
+    Paint <|-- Stage
+    Stage <|-- MenuScene
+    Stage <|-- Scene
+    Stage <|-- TarotScene
+```
+
+空心三角指向基类，实心菱形标在拥有对象的一端，虚线表示使用关系。例如，`Blackjack` 和 `Trump` 继承 `PokerGame`，各自持有一副 `Deck<PokerCard>`。塔罗使用同一模板创建 `Deck<TarotCard>`。
 
 ## 测试与演示
 
-- 运行 `.\test.bat` 检查游戏规则、跨进程读档、界面和塔罗牌面。测试截图与示例存档生成在 `build` 目录，详见[测试记录](docs/TESTS.md)。
-- 运行 `.\CardWorkshop.exe --demo` 以固定起手牌进入 21 点。演示模式使用独立存档 `workshop.sav.demo`，重新发牌时会洗牌。
-- 运行 `.\debug.bat` 后，可右键翻转（Flip）、顺时针/逆时针旋转 90°，或用「上移一层 / 下移一层」调整牌的叠放顺序；调试模式下还可以用鼠标左键直接拖动任意已绘制的牌——按下后移动超过约 5 个逻辑像素才进入拖拽，未拖动则保留原本左键操作；拖动中的牌限制在窗口内，松开后停在放置位置并保持在所有牌之上。右键上移/下移每次交换相邻的一层。以上均只影响显示，调试覆盖与调试层序不进入规则或存档，普通操作时清除并恢复正常顺序。
-- 翻牌假光在 35% / 50% / 65% 三阶段的调整前后对比见[翻牌假光调整记录](docs/FLIP.md)。
+- `.\test.bat` 检查规则、读档和界面，详见[测试记录](docs/TESTS.md)。
+- `.\CardWorkshop.exe --demo` 以固定起手牌进入 21 点，使用独立存档 `workshop.sav.demo`。
+- `.\debug.bat` 可拖动、翻转和旋转卡牌，详见[动画设置与调试](docs/CONTROLS.md)。
 
-[项目需求](requirements.md) · [英文架构演示稿及讲者备注](docs/Demo.pptx) · [AI 使用与来源记录](docs/SOURCES.md)
+[项目分工](docs/SOURCES.md) · [演讲 PPT](docs/Demo.pptx)
