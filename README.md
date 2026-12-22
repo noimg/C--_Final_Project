@@ -26,16 +26,36 @@
 .\CardWorkshop.exe
 ```
 
+## 测试与演示
+
+- `.\test.bat` 检查规则、读档和界面，详见[测试记录](docs/TESTS.md)。
+- `.\CardWorkshop.exe --demo` 以固定起手牌进入 21 点，使用独立存档 `workshop.sav.demo`。
+- `.\debug.bat` 可拖动、翻转和旋转卡牌，详见[动画设置与调试](docs/CONTROLS.md)。
+
+## 补充材料
+
+[项目分工](docs/SOURCES.md) · [演讲 PPT](docs/Demo.pptx)
+
 ## 项目结构
 
-`App` 处理窗口消息，`Workshop` 管理牌桌和存档。每张牌桌的 `Session` 用 `std::unique_ptr<Game>` 独占当前游戏，通过虚函数 `act()` 执行操作、`view()` 获取界面数据。
+### 应用与牌桌
+
+`App` 处理窗口消息，`Workshop` 管理牌桌和存档。每张牌桌都有自己的 `Session`，通过 `std::unique_ptr<Game>` 独占当前游戏，因此切换牌桌时能保留各自的进度。
 
 ```mermaid
 classDiagram
-    direction TB
+    direction LR
     App *-- Workshop
     Workshop *-- "1..*" Session
     Session *-- Game
+```
+
+### 游戏规则
+
+三种玩法都通过 `Game` 的虚函数 `act()` 执行操作、`view()` 提供界面数据。21 点（`Blackjack`）和王牌争夺（`Trump`）共用扑克基类 `PokerGame`。
+
+```mermaid
+classDiagram
     class Game {
         <<abstract>>
         +act(int code) bool
@@ -45,20 +65,27 @@ classDiagram
     Game <|-- TarotGame
     PokerGame <|-- Blackjack
     PokerGame <|-- Trump
+```
 
+### 卡牌与牌组
+
+扑克牌和塔罗牌都实现了 `Card` 的 `typeKey()` 和 `name()`。两类玩法共用 `Deck<CardT>` 模板，`PokerGame` 持有 `Deck<PokerCard>`，`TarotGame` 持有 `Deck<TarotCard>`。
+
+```mermaid
+classDiagram
+    Card <|-- PokerCard
+    Card <|-- TarotCard
     class Deck~CardT~
-    PokerGame *-- Deck : PokerCard
-    TarotGame *-- Deck : TarotCard
     Deck ..> PokerCard
     Deck ..> TarotCard
-    PokerCard --|> Card
-    TarotCard --|> Card
-    class Card {
-        <<abstract>>
-        +typeKey() string
-        +name() Text
-    }
+```
 
+### 界面场景
+
+`Paint` 提供基础绘图功能。`Stage` 访问 `App` 的状态，为菜单、扑克和塔罗场景提供共用的绘制逻辑。
+
+```mermaid
+classDiagram
     Stage ..> App
     Paint <|-- Stage
     Stage <|-- MenuScene
@@ -66,12 +93,3 @@ classDiagram
     Stage <|-- TarotScene
 ```
 
-空心三角指向基类，实心菱形标在拥有对象的一端，虚线表示使用关系。例如，`Blackjack` 和 `Trump` 继承 `PokerGame`，各自持有一副 `Deck<PokerCard>`。塔罗使用同一模板创建 `Deck<TarotCard>`。
-
-## 测试与演示
-
-- `.\test.bat` 检查规则、读档和界面，详见[测试记录](docs/TESTS.md)。
-- `.\CardWorkshop.exe --demo` 以固定起手牌进入 21 点，使用独立存档 `workshop.sav.demo`。
-- `.\debug.bat` 可拖动、翻转和旋转卡牌，详见[动画设置与调试](docs/CONTROLS.md)。
-
-[项目分工](docs/SOURCES.md) · [演讲 PPT](docs/Demo.pptx)
