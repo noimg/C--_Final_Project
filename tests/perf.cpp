@@ -33,15 +33,7 @@ static void finishDeal(App& a) {
 static void drawOne(App& a, Graphics& g, int w, int h) {
     g.ResetTransform();
     g.ResetClip();
-    if(a.page==Page::Table) {
-        if(a.work.active().game().view().tarot.empty()) {
-            Scene scene(a,g,w,h);
-        } else {
-            TarotScene scene(a,g,w,h);
-        }
-    } else {
-        MenuScene scene(a,g,w,h);
-    }
+    a.renderCached(g,w,h);
 }
 
 struct Scenario {

@@ -20,6 +20,7 @@ enum Cmd {
 enum class Page { Main,Select,History,Table,Settings };
 struct Target { Box box; int cmd; };
 struct CardHit { int index; CardVisual visual; CardPose pose; };
+struct CardRequest { CardVisual visual; CardPose pose; int dealOrder; };
 struct DebugOverride { bool flipped=false; float rotation=0; float dx=0,dy=0; };
 struct CardMotion {
     enum Type { Flip,Rotate };
@@ -109,6 +110,48 @@ struct App {
     DealMotion dealMotion;
     float scale=1,dx=0,dy=0;
     std::unique_ptr<Bitmap> felt;
+    std::unique_ptr<Bitmap> worldTable,worldFull;
+    int worldTableW=0,worldTableH=0,worldFullW=0,worldFullH=0;
+    CardArtCache cardSprites;
+    bool captureChrome=false;
+    std::vector<CardRequest> capturedCards;
+    bool staticFrameValid=false,chromeFrameValid=false;
+    int staticFrameW=0,staticFrameH=0,chromeFrameW=0,chromeFrameH=0;
+    std::unique_ptr<Bitmap> staticFrame,chromeFrame;
+    std::vector<Target> staticTargets,chromeTargets;
+    std::vector<CardHit> staticHits;
+    std::vector<CardRequest> chromeCards;
+    std::unique_ptr<Bitmap> backBuffer;
+    int backBufferW=0,backBufferH=0;
+    void invalidateChromeCache() { staticFrameValid=false; chromeFrameValid=false; }
+    void invalidateStaticFrameCache() { staticFrameValid=false; }
+    bool renderCached(Graphics& g,int w,int h);
+    void drawWorldBase(Graphics& g,int w,int h,int mode) {
+        std::unique_ptr<Bitmap>& cache=mode?worldFull:worldTable;
+        int& cw=mode?worldFullW:worldTableW;
+        int& ch=mode?worldFullH:worldTableH;
+        if(!cache || cw!=w || ch!=h) {
+            cache.reset(new Bitmap(w,h,PixelFormat32bppPARGB));
+            Graphics bg(cache.get());
+            bg.Clear(Color(0xff091718));
+            float sc=std::min(w/1200.f,h/740.f);
+            float ox=(w-1200*sc)/2,oy=(h-740*sc)/2;
+            bg.TranslateTransform(ox,oy);
+            bg.ScaleTransform(sc,sc);
+            if(mode==0) {
+                bg.DrawImage(felt.get(),0,74,914,666);
+            } else {
+                bg.DrawImage(felt.get(),0,0,1200,740);
+                SolidBrush tint(Color(0x30,8,24,24));
+                bg.FillRectangle(&tint,RectF(0,0,1200,740));
+            }
+            cw=w;
+            ch=h;
+        }
+        g.ResetTransform();
+        g.ResetClip();
+        g.DrawImage(cache.get(),0,0);
+    }
     App() : rng(unsigned(GetTickCount()^GetCurrentProcessId()^GetMessageTime())),work(rng()) {
         wchar_t path[MAX_PATH]={};
         GetModuleFileNameW(nullptr,path,MAX_PATH);
@@ -173,6 +216,7 @@ struct App {
         index=std::max(0,std::min(4,index));
         if(speed.deal!=index) {
             speed.deal=index;
+            invalidateChromeCache();
             saveSettings();
         }
     }
@@ -180,11 +224,13 @@ struct App {
         index=std::max(0,std::min(4,index));
         if(speed.flip!=index) {
             speed.flip=index;
+            invalidateChromeCache();
             saveSettings();
         }
     }
     void setReduceMotion(bool on) {
         speed.reduceMotion=on;
+        invalidateChromeCache();
         saveSettings();
     }
     float dealSpeedFactor() const { return kDealSpeedScale[std::max(0,std::min(4,speed.deal))]; }
@@ -237,7 +283,12 @@ struct App {
             motion.active=false;
         }
     }
-    void closeDebugMenu() { debugMenu.open=false; }
+    void closeDebugMenu() {
+        if(debugMenu.open) {
+            debugMenu.open=false;
+            invalidateChromeCache();
+        }
+    }
     void tickMotion(unsigned long long now) {
         if(!motion.active) return;
         unsigned long long dt=now>=motion.lastTick?now-motion.lastTick:0;
@@ -296,6 +347,7 @@ struct App {
                 debugMenu.x=lx;
                 debugMenu.y=ly;
                 debugMenu.canFlip=!(it->visual.kind==CardKind::Poker && it->visual.id<0);
+                invalidateChromeCache();
                 return true;
             }
         if(debugMenu.open) { closeDebugMenu(); return true; }
@@ -372,6 +424,7 @@ struct App {
         debugDrag.dragging=false;
         debugDrag.index=-1;
         debugDrag.pendingCommand=None;
+        invalidateStaticFrameCache();
     }
     bool debugPointerDown(int windowX,int windowY) {
         if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
@@ -412,6 +465,7 @@ struct App {
             if(ax*ax+ay*ay<25.f) return true;
             debugDrag.dragging=true;
             debugBringToTop(debugDrag.index);
+            invalidateChromeCache();
         }
         float cx=lx-debugDrag.grabX,cy=ly-debugDrag.grabY;
         float loX=debugDrag.halfW,hiX=1200.f-debugDrag.halfW;
@@ -430,6 +484,7 @@ struct App {
         bool wasDragging=debugDrag.dragging;
         int cmd=debugDrag.pendingCommand;
         debugCancelDrag();
+        invalidateStaticFrameCache();
         if(!wasDragging && cmd!=None) run(hwnd,cmd);
     }
     void openSelect(bool history) {
@@ -457,6 +512,7 @@ struct App {
         hot=None;
     }
     void run(HWND hwnd,int cmd) {
+        invalidateChromeCache();
         if(cmd==None) {
             if(debugMenu.open) closeDebugMenu();
             return;
@@ -622,11 +678,15 @@ protected:
     struct DebugDraw { int index; CardVisual visual; CardPose pose; };
     App& a;
     std::vector<DebugDraw> debugDraws;
-    explicit Stage(App& app,Graphics& graphics) : Paint(graphics),a(app) {
+    explicit Stage(App& app,Graphics& graphics) : Paint(graphics,&app.cardSprites),a(app) {
         a.cardHits.clear();
         a.cardSequence=0;
     }
     void sceneCard(const CardVisual& base,const CardPose& basePose,int dealOrder=-1) {
+        if(a.captureChrome) {
+            a.capturedCards.push_back({base,basePose,dealOrder});
+            return;
+        }
         int idx=a.cardSequence++;
         if(a.dealMotion.active && dealOrder>=0 &&
            a.dealMotion.elapsed<a.dealMotion.stagger*float(dealOrder)) return;
@@ -911,10 +971,9 @@ public:
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
         a.dy=(h-740*a.scale)/2;
-        g.Clear(Color(0xff091718));
+        a.drawWorldBase(g,w,h,0);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
-        g.DrawImage(a.felt.get(),0,74,914,666);
         rect({18,92,878,630},0,56,0x45ead194,1.5f);
         rect({23,97,868,620},0,51,0x20ead194);
         for(float x:{20.5f,893.5f}) diamond(x,407,5,0xadbfa877);
@@ -976,11 +1035,9 @@ public:
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
         a.dy=(h-740*a.scale)/2;
-        g.Clear(Color(0xff091718));
+        a.drawWorldBase(g,w,h,1);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
-        g.DrawImage(a.felt.get(),0,0,1200,740);
-        rect({0,0,1200,740},0x30081818);
         rect({20,88,1160,632},0,30,0x45ead194,1.5f);
         rect({26,94,1148,620},0,26,0x18ead194);
         header(session.index());
@@ -1131,11 +1188,24 @@ public:
     }
 };
 
+class CardLayer : public Stage {
+public:
+    CardLayer(App& app,Graphics& graphics,int w,int h,const std::vector<CardRequest>& requests)
+        : Stage(app,graphics) {
+        a.scale=std::min(w/1200.f,h/740.f);
+        a.dx=(w-1200*a.scale)/2;
+        a.dy=(h-740*a.scale)/2;
+        graphics.TranslateTransform(a.dx,a.dy);
+        graphics.ScaleTransform(a.scale,a.scale);
+        graphics.SetInterpolationMode(InterpolationModeNearestNeighbor);
+        graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
+        for(const auto& r:requests) sceneCard(r.visual,r.pose,r.dealOrder);
+        flushDebugCards();
+    }
+};
+
 class MenuScene : public Stage {
     void backdrop() {
-        g.Clear(Color(0xff091718));
-        g.DrawImage(a.felt.get(),0,0,1200,740);
-        rect({0,0,1200,740},0x30081818);
         rect({26,26,1148,688},0,30,0x45ead194,1.5f);
         rect({32,32,1136,676},0,26,0x18ead194);
         for(float x:{29.f,1171.f}) diamond(x,370,5,0xadbfa877);
@@ -1415,7 +1485,7 @@ public:
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
         a.dy=(h-740*a.scale)/2;
-        g.Clear(Color(0xff091718));
+        a.drawWorldBase(g,w,h,1);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
         backdrop();
@@ -1426,6 +1496,70 @@ public:
         else root();
     }
 };
+
+static void drawSceneDirect(App& a,Graphics& g,int w,int h) {
+    if(a.page==Page::Table) {
+        View view=a.work.active().game().view();
+        if(view.tarot.empty()) {
+            Scene scene(a,g,w,h);
+        } else {
+            TarotScene scene(a,g,w,h);
+        }
+    } else {
+        MenuScene scene(a,g,w,h);
+    }
+}
+
+bool App::renderCached(Graphics& g,int w,int h) {
+    const bool animating=motion.active || dealMotion.active || debugDrag.dragging;
+    const bool overlay=!toast.empty() || dialog!=None || (debugMode && debugMenu.open);
+    if(!animating || overlay) {
+        if(overlay && animating) {
+            drawSceneDirect(*this,g,w,h);
+            return false;
+        }
+        if(!staticFrameValid || staticFrameW!=w || staticFrameH!=h) {
+            std::unique_ptr<Bitmap> img(new Bitmap(w,h,PixelFormat32bppPARGB));
+            {
+                Graphics ig(img.get());
+                drawSceneDirect(*this,ig,w,h);
+            }
+            staticFrame=std::move(img);
+            staticFrameW=w;
+            staticFrameH=h;
+            staticFrameValid=true;
+            staticTargets=targets;
+            staticHits=cardHits;
+            chromeFrameValid=false;
+        }
+        g.DrawImage(staticFrame.get(),0,0);
+        targets=staticTargets;
+        cardHits=staticHits;
+        return true;
+    }
+    if(!chromeFrameValid || chromeFrameW!=w || chromeFrameH!=h) {
+        std::unique_ptr<Bitmap> img(new Bitmap(w,h,PixelFormat32bppPARGB));
+        capturedCards.clear();
+        captureChrome=true;
+        {
+            Graphics ig(img.get());
+            drawSceneDirect(*this,ig,w,h);
+        }
+        captureChrome=false;
+        chromeFrame=std::move(img);
+        chromeCards=capturedCards;
+        chromeTargets=targets;
+        chromeFrameW=w;
+        chromeFrameH=h;
+        chromeFrameValid=true;
+    }
+    g.DrawImage(chromeFrame.get(),0,0);
+    targets=chromeTargets;
+    {
+        CardLayer layer(*this,g,w,h,chromeCards);
+    }
+    return true;
+}
 
 static App* app=nullptr;
 static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
@@ -1443,22 +1577,17 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         RECT r;
         GetClientRect(hwnd,&r);
         if(r.right && r.bottom) {
-            Bitmap buffer(r.right,r.bottom,PixelFormat32bppPARGB);
+            if(!a.backBuffer || a.backBufferW!=r.right || a.backBufferH!=r.bottom) {
+                a.backBuffer.reset(new Bitmap(r.right,r.bottom,PixelFormat32bppPARGB));
+                a.backBufferW=r.right;
+                a.backBufferH=r.bottom;
+            }
             {
-                Graphics graphics(&buffer);
-                if(a.page==Page::Table) {
-                    View view=a.work.active().game().view();
-                    if(view.tarot.empty()) {
-                        Scene scene(a,graphics,r.right,r.bottom);
-                    } else {
-                        TarotScene scene(a,graphics,r.right,r.bottom);
-                    }
-                } else {
-                    MenuScene scene(a,graphics,r.right,r.bottom);
-                }
+                Graphics graphics(a.backBuffer.get());
+                a.renderCached(graphics,r.right,r.bottom);
             }
             Graphics target(dc);
-            target.DrawImage(&buffer,0,0);
+            target.DrawImage(a.backBuffer.get(),0,0);
         }
         EndPaint(hwnd,&ps);
         return 0;
@@ -1477,7 +1606,11 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         int cmd=a.locate(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
         SetCursor(LoadCursor(nullptr,cmd==None?IDC_ARROW:IDC_HAND));
-        if(cmd!=a.hot) { a.hot=cmd; InvalidateRect(hwnd,nullptr,FALSE); }
+        if(cmd!=a.hot) {
+            a.hot=cmd;
+            a.invalidateChromeCache();
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
         return 0;
     }
     case WM_LBUTTONDOWN: {
@@ -1523,6 +1656,7 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(a.page==Page::Table && a.dialog==None) {
             int limit=std::max(0,int(a.work.active().game().log().size())-8);
             a.scroll=std::max(0,std::min(limit,a.scroll+(GET_WHEEL_DELTA_WPARAM(wp)>0?1:-1)));
+            a.invalidateChromeCache();
             InvalidateRect(hwnd,nullptr,FALSE);
         }
         return 0;
@@ -1551,6 +1685,7 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             bool alive=false;
             if(a.motion.active) { a.tickMotion(GetTickCount64()); alive = alive || a.motion.active; }
             if(a.dealMotion.active) { a.tickDeal(GetTickCount64()); alive = alive || a.dealMotion.active; }
+            if(!alive) a.invalidateChromeCache();
             if(!alive) KillTimer(hwnd,2);
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
@@ -1558,6 +1693,7 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(wp==1) {
             KillTimer(hwnd,1);
             a.toast.clear();
+            a.invalidateChromeCache();
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         }

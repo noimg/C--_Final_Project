@@ -24,10 +24,8 @@ static void render(App& a,const wchar_t* file,int w=1200,int h=740) {
     Bitmap image(w,h,PixelFormat32bppARGB);
     {
         Graphics g(&image);
-        if(a.page==Page::Table) {
-            if(a.work.active().game().view().tarot.empty()) { Scene draw(a,g,w,h); }
-            else { TarotScene draw(a,g,w,h); }
-        } else { MenuScene draw(a,g,w,h); }
+        a.invalidateChromeCache();
+        a.renderCached(g,w,h);
     }
     CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     assert(image.Save(file,&png,nullptr)==Ok);
@@ -385,6 +383,45 @@ int main() {
         click(z,DebugLayerUp);
         render(z,L"debug-dragged.png");
         assert(z.debugOrder[2]==1 && z.cardHits.back().index==1);
+    }
+    {
+        App c;
+        c.work=Workshop(42);
+        c.page=Page::Main;
+        c.invalidateChromeCache();
+        Bitmap b1(1200,740,PixelFormat32bppPARGB);
+        Graphics g1(&b1);
+        assert(c.renderCached(g1,1200,740));
+        assert(c.staticFrameValid && c.staticFrameW==1200 && c.staticFrameH==740);
+        assert(c.worldFullW==1200 && c.worldFullH==740 && c.targets.size()>0);
+        size_t menuTargets=c.targets.size(),menuHits=c.cardHits.size();
+        Bitmap b2(1200,740,PixelFormat32bppPARGB);
+        Graphics g2(&b2);
+        assert(c.renderCached(g2,1200,740));
+        assert(c.staticFrameValid && c.targets.size()==menuTargets && c.cardHits.size()==menuHits);
+        Bitmap b3(900,600,PixelFormat32bppPARGB);
+        Graphics g3(&b3);
+        assert(c.renderCached(g3,900,600));
+        assert(c.staticFrameValid && c.staticFrameW==900 && c.staticFrameH==600);
+        assert(c.worldFullW==900 && c.worldFullH==600);
+        c.work=Workshop(42);
+        c.work.select(0);
+        c.page=Page::Table;
+        c.invalidateChromeCache();
+        c.run(nullptr,StartDeal);
+        assert(c.dealMotion.active);
+        Bitmap b4(1200,740,PixelFormat32bppPARGB);
+        Graphics g4(&b4);
+        assert(c.renderCached(g4,1200,740));
+        assert(c.chromeFrameValid && c.chromeFrameW==1200 && c.chromeFrameH==740);
+        assert(c.worldTableW==1200 && c.worldTableH==740 && c.chromeCards.size()==8);
+        size_t animTargets=c.targets.size(),animCards=c.chromeCards.size();
+        c.advanceDeal(100.f);
+        assert(c.dealMotion.active);
+        Bitmap b5(1200,740,PixelFormat32bppPARGB);
+        Graphics g5(&b5);
+        assert(c.renderCached(g5,1200,740));
+        assert(c.chromeFrameValid && c.chromeCards.size()==animCards && c.targets.size()==animTargets);
     }
     {
         App s;
