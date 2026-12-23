@@ -39,6 +39,9 @@ static void drawOne(App& a, Graphics& g, int w, int h) {
 struct Scenario {
     std::string name;
     std::function<void(App&)> prepare;
+    std::function<void(App&,int)> tick;
+    Scenario(const char* n,std::function<void(App&)> p,std::function<void(App&,int)> t={})
+        : name(n),prepare(p),tick(t) {}
 };
 
 static std::vector<Scenario> scenarios() {
@@ -101,7 +104,22 @@ static std::vector<Scenario> scenarios() {
             break;
         }
         assert(a.debugDrag.dragging);
+    }, [](App& a,int i){
+        a.debugPointerMove(int(a.dx+(i&1?620:600)*a.scale),int(a.dy+380*a.scale));
     }});
+    v.push_back({"menu-hover-change",
+        [](App& a){ a.page=Page::Main; },
+        [](App& a,int i){
+            int old=a.hot;
+            a.hot=(i&1)?OpenPlay:None;
+            a.hoverChanged(old,a.hot);
+        }});
+    v.push_back({"settings-slider-change",
+        [](App& a){ a.page=Page::Settings; },
+        [](App& a,int i){
+            a.settingsPath.clear();
+            a.setDealSpeedIndex(i%5);
+        }});
     return v;
 }
 
@@ -120,10 +138,11 @@ int main() {
             Graphics g(&image);
             App a;
             sc.prepare(a);
-            for(int i=0;i<2;i++) drawOne(a,g,w,h);
+            for(int i=0;i<2;i++) { if(sc.tick) sc.tick(a,i); drawOne(a,g,w,h); }
             std::vector<double> samples;
             samples.reserve(size_t(n));
             for(int i=0;i<n;i++) {
+                if(sc.tick) sc.tick(a,i);
                 double t0=nowMs();
                 drawOne(a,g,w,h);
                 double t1=nowMs();

@@ -86,6 +86,22 @@ static int sliderIndexFromX(float x,const Box& track) {
     int index=int(std::floor(((x-track.x)/track.w)*4.f+0.5f));
     return std::max(0,std::min(4,index));
 }
+static Box unionBox(Box a,Box b) {
+    float x0=std::min(a.x,b.x),y0=std::min(a.y,b.y);
+    float x1=std::max(a.x+a.w,b.x+b.w),y1=std::max(a.y+a.h,b.y+b.h);
+    return {x0,y0,x1-x0,y1-y0};
+}
+static Box cardDirtyBounds(CardKind kind,const CardPose& p) {
+    float w=kind==CardKind::Poker?106.f:250.f,h=kind==CardKind::Poker?148.f:430.f;
+    float sx=p.scale*std::max(.001f,std::fabs(p.squashX)),sy=p.scale;
+    float a=p.rotation*3.14159265f/180.f;
+    float c=std::fabs(std::cos(a)),s=std::fabs(std::sin(a));
+    float bw=(c*w*sx+s*h*sy)*(1.f+.035f*std::max(0.f,std::min(1.f,p.lift)));
+    float bh=(s*w*sx+c*h*sy)*(1.f+.035f*std::max(0.f,std::min(1.f,p.lift)));
+    float shiftY=-7.f*p.scale*std::max(0.f,std::min(1.f,p.lift));
+    float margin=12.f*p.scale+4.f;
+    return {p.cx-bw*.5f-margin,p.cy+shiftY-bh*.5f-margin,bw+margin*2.f,bh+margin*2.f};
+}
 struct App {
     std::mt19937 rng;
     Workshop work;
@@ -123,10 +139,47 @@ struct App {
     std::vector<CardRequest> chromeCards;
     std::unique_ptr<Bitmap> backBuffer;
     int backBufferW=0,backBufferH=0;
-    void invalidateChromeCache() { staticFrameValid=false; chromeFrameValid=false; }
-    void invalidateStaticFrameCache() { staticFrameValid=false; }
+    int staticFrameHot=None;
+    bool hoverPatchPending=false,settingsDealPatch=false,settingsFlipPatch=false,dragPatchPending=false;
+    Box dragPatchBox={0,0,0,0};
+    bool patchActive=false;
+    std::vector<Box> patchBoxes;
+    void clearPatchPending() {
+        hoverPatchPending=false;
+        settingsDealPatch=false;
+        settingsFlipPatch=false;
+        dragPatchPending=false;
+        dragPatchBox={0,0,0,0};
+    }
+    void invalidateChromeCache() { staticFrameValid=false; chromeFrameValid=false; clearPatchPending(); }
+    void invalidateStaticFrameCache() { staticFrameValid=false; clearPatchPending(); }
     bool renderCached(Graphics& g,int w,int h);
+    bool patchStaticFrame();
+    void applyPatchClip(Graphics& g) {
+        if(!patchActive || patchBoxes.empty()) return;
+        GraphicsPath clip;
+        for(const auto& b:patchBoxes) clip.AddRectangle(RectF(b.x,b.y,b.w,b.h));
+        g.SetClip(&clip,CombineModeReplace);
+    }
+    void hoverChanged(int oldHot,int newHot) {
+        if(oldHot==newHot) return;
+        if(staticFrameValid && !motion.active && !dealMotion.active) hoverPatchPending=true;
+        else invalidateChromeCache();
+    }
+    void noteSettingChanged(bool deal) {
+        if(page==Page::Settings && staticFrameValid && dialog==None && !motion.active && !dealMotion.active) {
+            if(deal) settingsDealPatch=true;
+            else settingsFlipPatch=true;
+        } else invalidateChromeCache();
+    }
+    void markDebugCardMoved(CardKind kind,const CardPose& oldPose,const CardPose& newPose) {
+        if(!staticFrameValid || motion.active || dealMotion.active) return;
+        Box d=unionBox(cardDirtyBounds(kind,oldPose),cardDirtyBounds(kind,newPose));
+        dragPatchBox=dragPatchPending?unionBox(dragPatchBox,d):d;
+        dragPatchPending=true;
+    }
     void drawWorldBase(Graphics& g,int w,int h,int mode) {
+        if(patchActive) return;
         std::unique_ptr<Bitmap>& cache=mode?worldFull:worldTable;
         int& cw=mode?worldFullW:worldTableW;
         int& ch=mode?worldFullH:worldTableH;
@@ -216,7 +269,7 @@ struct App {
         index=std::max(0,std::min(4,index));
         if(speed.deal!=index) {
             speed.deal=index;
-            invalidateChromeCache();
+            noteSettingChanged(true);
             saveSettings();
         }
     }
@@ -224,7 +277,7 @@ struct App {
         index=std::max(0,std::min(4,index));
         if(speed.flip!=index) {
             speed.flip=index;
-            invalidateChromeCache();
+            noteSettingChanged(false);
             saveSettings();
         }
     }
@@ -424,7 +477,6 @@ struct App {
         debugDrag.dragging=false;
         debugDrag.index=-1;
         debugDrag.pendingCommand=None;
-        invalidateStaticFrameCache();
     }
     bool debugPointerDown(int windowX,int windowY) {
         if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
@@ -465,7 +517,15 @@ struct App {
             if(ax*ax+ay*ay<25.f) return true;
             debugDrag.dragging=true;
             debugBringToTop(debugDrag.index);
-            invalidateChromeCache();
+        }
+        CardPose oldPose;
+        CardKind movedKind=CardKind::Poker;
+        bool hadPose=false;
+        for(const auto& h:cardHits) if(h.index==debugDrag.index) {
+            oldPose=h.pose;
+            movedKind=h.visual.kind;
+            hadPose=true;
+            break;
         }
         float cx=lx-debugDrag.grabX,cy=ly-debugDrag.grabY;
         float loX=debugDrag.halfW,hiX=1200.f-debugDrag.halfW;
@@ -477,6 +537,12 @@ struct App {
         DebugOverride& ov=debugOverrides[debugDrag.index];
         ov.dx=cx-debugDrag.baseCx;
         ov.dy=cy-debugDrag.baseCy;
+        if(hadPose) {
+            CardPose newPose=oldPose;
+            newPose.cx=debugDrag.baseCx+ov.dx;
+            newPose.cy=debugDrag.baseCy+ov.dy;
+            markDebugCardMoved(movedKind,oldPose,newPose);
+        } else invalidateStaticFrameCache();
         return true;
     }
     void debugPointerUp(HWND hwnd) {
@@ -484,7 +550,7 @@ struct App {
         bool wasDragging=debugDrag.dragging;
         int cmd=debugDrag.pendingCommand;
         debugCancelDrag();
-        invalidateStaticFrameCache();
+        if(wasDragging) invalidateStaticFrameCache();
         if(!wasDragging && cmd!=None) run(hwnd,cmd);
     }
     void openSelect(bool history) {
@@ -974,6 +1040,7 @@ public:
         a.drawWorldBase(g,w,h,0);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
+        a.applyPatchClip(g);
         rect({18,92,878,630},0,56,0x45ead194,1.5f);
         rect({23,97,868,620},0,51,0x20ead194);
         for(float x:{20.5f,893.5f}) diamond(x,407,5,0xadbfa877);
@@ -1038,6 +1105,7 @@ public:
         a.drawWorldBase(g,w,h,1);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
+        a.applyPatchClip(g);
         rect({20,88,1160,632},0,30,0x45ead194,1.5f);
         rect({26,94,1148,620},0,26,0x18ead194);
         header(session.index());
@@ -1488,6 +1556,7 @@ public:
         a.drawWorldBase(g,w,h,1);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
+        a.applyPatchClip(g);
         backdrop();
         brand();
         if(app.page==Page::Select) picker();
@@ -1510,13 +1579,96 @@ static void drawSceneDirect(App& a,Graphics& g,int w,int h) {
     }
 }
 
+bool App::patchStaticFrame() {
+    if(!staticFrameValid || !staticFrame || staticFrameW<=0 || staticFrameH<=0) return false;
+    std::vector<Box> dirty;
+    bool need=false;
+    auto addLogical=[&](Box b) {
+        float x0=std::max(0.f,b.x),y0=std::max(0.f,b.y);
+        float x1=std::min(1200.f,b.x+b.w),y1=std::min(740.f,b.y+b.h);
+        if(x1>x0 && y1>y0) dirty.push_back({x0,y0,x1-x0,y1-y0});
+    };
+    if(hoverPatchPending) {
+        bool found=false;
+        for(const auto& t:staticTargets) if(t.cmd==staticFrameHot || t.cmd==hot) {
+            addLogical({t.box.x-16.f,t.box.y-16.f,t.box.w+32.f,t.box.h+32.f});
+            found=true;
+        }
+        if(!found && staticFrameHot!=hot) return false;
+        need=true;
+    }
+    if(settingsDealPatch) {
+        addLogical({520,238,360,28});
+        addLogical({1040,232,100,42});
+        need=true;
+    }
+    if(settingsFlipPatch) {
+        addLogical({520,338,360,28});
+        addLogical({1040,332,100,42});
+        need=true;
+    }
+    if(dragPatchPending) { addLogical(dragPatchBox); need=true; }
+    if(!need) return false;
+    const int W=staticFrameW,H=staticFrameH;
+    const float sc=std::min(W/1200.f,H/740.f);
+    const float ox=(W-1200*sc)/2,oy=(H-740*sc)/2;
+    const bool fullWorld=!(page==Page::Table && work.active().game().view().tarot.empty());
+    const bool worldOk=fullWorld?(worldFullW==W && worldFullH==H && worldFull!=nullptr)
+                                :(worldTableW==W && worldTableH==H && worldTable!=nullptr);
+    if(!worldOk) return false;
+    Bitmap* world=fullWorld?worldFull.get():worldTable.get();
+    struct PixelPatch { int x0,y0,x1,y1; };
+    std::vector<PixelPatch> pixels;
+    double area=0;
+    for(const auto& b:dirty) {
+        int x0=std::max(0,int(std::floor(ox+b.x*sc)));
+        int y0=std::max(0,int(std::floor(oy+b.y*sc)));
+        int x1=std::min(W,int(std::ceil(ox+(b.x+b.w)*sc)));
+        int y1=std::min(H,int(std::ceil(oy+(b.y+b.h)*sc)));
+        if(x1<=x0 || y1<=y0) continue;
+        pixels.push_back({x0,y0,x1,y1});
+        area+=double(x1-x0)*double(y1-y0);
+    }
+    if(pixels.empty() || area>0.55*double(W)*double(H)) return false;
+    Graphics sg(staticFrame.get());
+    sg.SetInterpolationMode(InterpolationModeNearestNeighbor);
+    sg.SetPixelOffsetMode(PixelOffsetModeHalf);
+    for(const auto& p:pixels)
+        sg.DrawImage(world,Rect(p.x0,p.y0,p.x1-p.x0,p.y1-p.y0),p.x0,p.y0,p.x1-p.x0,p.y1-p.y0,UnitPixel);
+    if(dragPatchPending) {
+        // The dragged card is in motion; use cheap nearest-neighbour sampling
+        // for the small dirty region and rebuild a clean full frame on release.
+        sg.SetPixelOffsetMode(PixelOffsetModeHalf);
+        sg.SetInterpolationMode(InterpolationModeNearestNeighbor);
+    } else {
+        sg.SetPixelOffsetMode(PixelOffsetModeDefault);
+        sg.SetInterpolationMode(InterpolationModeDefault);
+    }
+    patchBoxes.clear();
+    for(const auto& p:pixels)
+        patchBoxes.push_back({(p.x0-ox)/sc,(p.y0-oy)/sc,(p.x1-p.x0)/sc,(p.y1-p.y0)/sc});
+    patchActive=true;
+    drawSceneDirect(*this,sg,W,H);
+    patchActive=false;
+    patchBoxes.clear();
+    staticTargets=targets;
+    staticHits=cardHits;
+    staticFrameHot=hot;
+    clearPatchPending();
+    return true;
+}
+
 bool App::renderCached(Graphics& g,int w,int h) {
-    const bool animating=motion.active || dealMotion.active || debugDrag.dragging;
+    const bool animating=motion.active || dealMotion.active;
     const bool overlay=!toast.empty() || dialog!=None || (debugMode && debugMenu.open);
-    if(!animating || overlay) {
-        if(overlay && animating) {
-            drawSceneDirect(*this,g,w,h);
-            return false;
+    if(animating && overlay) {
+        drawSceneDirect(*this,g,w,h);
+        return false;
+    }
+    if(!animating) {
+        const bool pending=hoverPatchPending || settingsDealPatch || settingsFlipPatch || dragPatchPending;
+        if(staticFrameValid && staticFrameW==w && staticFrameH==h && pending) {
+            if(!patchStaticFrame()) invalidateChromeCache();
         }
         if(!staticFrameValid || staticFrameW!=w || staticFrameH!=h) {
             std::unique_ptr<Bitmap> img(new Bitmap(w,h,PixelFormat32bppPARGB));
@@ -1531,6 +1683,8 @@ bool App::renderCached(Graphics& g,int w,int h) {
             staticTargets=targets;
             staticHits=cardHits;
             chromeFrameValid=false;
+            staticFrameHot=hot;
+            clearPatchPending();
         }
         g.DrawImage(staticFrame.get(),0,0);
         targets=staticTargets;
@@ -1607,8 +1761,9 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         int cmd=a.locate(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
         SetCursor(LoadCursor(nullptr,cmd==None?IDC_ARROW:IDC_HAND));
         if(cmd!=a.hot) {
+            int oldHot=a.hot;
             a.hot=cmd;
-            a.invalidateChromeCache();
+            a.hoverChanged(oldHot,cmd);
             InvalidateRect(hwnd,nullptr,FALSE);
         }
         return 0;

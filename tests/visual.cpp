@@ -2,6 +2,7 @@
 #include "../src/gui.cpp"
 #include <iostream>
 #include <cassert>
+#include <cstring>
 using namespace ui;
 static bool closed=false;
 static void CALLBACK closeTestWindow(HWND,UINT,UINT_PTR timer,DWORD) {
@@ -29,6 +30,31 @@ static void render(App& a,const wchar_t* file,int w=1200,int h=740) {
     }
     CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     assert(image.Save(file,&png,nullptr)==Ok);
+}
+static bool sameBitmap(Bitmap& a,Bitmap& b) {
+    if(a.GetWidth()!=b.GetWidth() || a.GetHeight()!=b.GetHeight()) return false;
+    Rect area(0,0,a.GetWidth(),a.GetHeight());
+    BitmapData da,db;
+    if(a.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&da)!=Ok) return false;
+    if(b.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&db)!=Ok) { a.UnlockBits(&da); return false; }
+    bool same=true;
+    int rowBytes=a.GetWidth()*4;
+    for(int y=0;same && y<int(a.GetHeight());y++) {
+        const void* ra=reinterpret_cast<const BYTE*>(da.Scan0)+y*da.Stride;
+        const void* rb=reinterpret_cast<const BYTE*>(db.Scan0)+y*db.Stride;
+        same=std::memcmp(ra,rb,size_t(rowBytes))==0;
+        if(!same) {
+            const BYTE* pa=static_cast<const BYTE*>(ra),*pb=static_cast<const BYTE*>(rb);
+            for(int x=0;x<rowBytes;x+=4) if(std::memcmp(pa+x,pb+x,4)!=0) {
+                std::fprintf(stderr,"bitmap mismatch at (%d,%d): %08x vs %08x\n",x/4,y,
+                             *reinterpret_cast<const unsigned*>(pa+x),*reinterpret_cast<const unsigned*>(pb+x));
+                break;
+            }
+        }
+    }
+    a.UnlockBits(&da);
+    b.UnlockBits(&db);
+    return same;
 }
 static void click(App& a,int cmd) {
     for(auto it=a.targets.rbegin();it!=a.targets.rend();++it) {
@@ -422,6 +448,108 @@ int main() {
         Graphics g5(&b5);
         assert(c.renderCached(g5,1200,740));
         assert(c.chromeFrameValid && c.chromeCards.size()==animCards && c.targets.size()==animTargets);
+    }
+    {
+        // Hover changes are patched only in the old/new target regions.
+        App h;
+        h.work=Workshop(42);
+        h.page=Page::Main;
+        h.invalidateChromeCache();
+        Bitmap hb1(1200,740,PixelFormat32bppPARGB);
+        Graphics hg1(&hb1);
+        assert(h.renderCached(hg1,1200,740));
+        int oldHot=h.hot;
+        h.hot=OpenPlay;
+        h.hoverChanged(oldHot,h.hot);
+        assert(h.hoverPatchPending);
+        Bitmap hb2(1200,740,PixelFormat32bppPARGB);
+        Graphics hg2(&hb2);
+        assert(h.renderCached(hg2,1200,740));
+        assert(!h.hoverPatchPending && h.staticFrameHot==OpenPlay);
+        h.invalidateChromeCache();
+        Bitmap hb3(1200,740,PixelFormat32bppPARGB);
+        Graphics hg3(&hb3);
+        assert(h.renderCached(hg3,1200,740));
+        assert(sameBitmap(hb2,hb3));
+        oldHot=h.hot;
+        h.hot=None;
+        h.hoverChanged(oldHot,h.hot);
+        Bitmap hb4(1200,740,PixelFormat32bppPARGB);
+        Graphics hg4(&hb4);
+        assert(h.renderCached(hg4,1200,740));
+        h.invalidateChromeCache();
+        Bitmap hb5(1200,740,PixelFormat32bppPARGB);
+        Graphics hg5(&hb5);
+        assert(h.renderCached(hg5,1200,740));
+        assert(sameBitmap(hb4,hb5));
+
+        // Settings slider changes only patch the track and current-value regions.
+        App st;
+        st.work=Workshop(42);
+        st.page=Page::Settings;
+        st.settingsPath.clear();
+        st.invalidateChromeCache();
+        Bitmap sb1(1200,740,PixelFormat32bppPARGB);
+        Graphics sg1(&sb1);
+        assert(st.renderCached(sg1,1200,740));
+        st.setDealSpeedIndex(3);
+        assert(st.settingsDealPatch);
+        Bitmap sb2(1200,740,PixelFormat32bppPARGB);
+        Graphics sg2(&sb2);
+        assert(st.renderCached(sg2,1200,740));
+        assert(!st.settingsDealPatch);
+        st.setFlipSpeedIndex(1);
+        assert(st.settingsFlipPatch);
+        Bitmap sb3(1200,740,PixelFormat32bppPARGB);
+        Graphics sg3(&sb3);
+        assert(st.renderCached(sg3,1200,740));
+        assert(!st.settingsFlipPatch);
+        st.invalidateChromeCache();
+        Bitmap sb4(1200,740,PixelFormat32bppPARGB);
+        Graphics sg4(&sb4);
+        assert(st.renderCached(sg4,1200,740));
+        assert(sameBitmap(sb3,sb4));
+
+        // Debug drag patches the dragged card's old/new bounds each frame.
+        App d;
+        d.work=Workshop(42);
+        assert(d.work.select(2));
+        assert(d.work.active().deal(42,1));
+        d.page=Page::Table;
+        d.debugMode=true;
+        d.run(nullptr,TarotDraw);
+        finishDeal(d);
+        d.invalidateChromeCache();
+        Bitmap db0(1200,740,PixelFormat32bppPARGB);
+        Graphics dg0(&db0);
+        assert(d.renderCached(dg0,1200,740));
+        assert(d.cardHits.size()==3);
+        CardPose p1;
+        for(const auto& ch:d.cardHits) if(ch.index==1) { p1=ch.pose; break; }
+        int px=int(d.dx+p1.cx*d.scale),py=int(d.dy+p1.cy*d.scale);
+        assert(d.debugPointerDown(px,py));
+        assert(d.debugPointerMove(px+80,py+30));
+        assert(d.debugDrag.dragging && d.dragPatchPending);
+        Bitmap db1(1200,740,PixelFormat32bppPARGB);
+        Graphics dg1(&db1);
+        assert(d.renderCached(dg1,1200,740));
+        assert(!d.dragPatchPending);
+        assert(d.cardHits.size()==3);
+        for(const auto& ch:d.cardHits) if(ch.index==1) {
+            assert(std::fabs(ch.pose.cx-(p1.cx+80.f))<.01f);
+            assert(std::fabs(ch.pose.cy-(p1.cy+30.f))<.01f);
+        }
+        d.debugPointerUp(nullptr);
+        assert(!d.debugDrag.dragging && !d.staticFrameValid);
+        Bitmap db2(1200,740,PixelFormat32bppPARGB);
+        Graphics dg2(&db2);
+        assert(d.renderCached(dg2,1200,740));
+        assert(d.staticFrameValid);
+        d.invalidateChromeCache();
+        Bitmap db3(1200,740,PixelFormat32bppPARGB);
+        Graphics dg3(&db3);
+        assert(d.renderCached(dg3,1200,740));
+        assert(sameBitmap(db2,db3));
     }
     {
         App s;
