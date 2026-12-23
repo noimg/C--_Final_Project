@@ -40,7 +40,7 @@
 - 松到空白桌面时被拖牌移至末尾（`[1,2,0]`）；`Esc`/取消路径调用同一取消逻辑，卡牌位置恢复、`debugOrder` 保持原样。
 - `build.bat`、`test.bat` 通过；调试菜单加入置顶/置底后布局正常（`build/debug-menu.png`）。
 
-### Issue #5 验证（牌堆原语与可选规则）
+### 牌堆原语与可选检索规则验证（功能跟进，非 Issue）
 
 - `tests/check.cpp` 新增第 18 项（`Deck draw/shuffle/peek/find/snapshots/flip and optional search rules`）：
   - `Deck<PokerCard>`：`peek/top`、`find` 不改变顺序且返回顶部起首个匹配位置、`takeAt/takeFirst` 正确移除、`putOnTop/putOnBottom`、越界抛出、`unorderedSnapshot` 不依赖牌序、`orderedSnapshot` 顶部优先、`flip/faceUp` 不改牌序；
