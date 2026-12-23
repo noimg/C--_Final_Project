@@ -42,6 +42,8 @@
 
 ### 牌堆原语与可选检索规则验证（功能跟进，非 Issue）
 
+> 历史提交中的 `#5` 是误建 Issue 的编号；本项属于功能跟进，不是缺陷 Issue，详见 [DECK.md](DECK.md) 的历史编号说明。
+
 - `tests/check.cpp` 新增第 18 项（`Deck draw/shuffle/peek/find/snapshots/flip and optional search rules`）：
   - `Deck<PokerCard>`：`peek/top`、`find` 不改变顺序且返回顶部起首个匹配位置、`takeAt/takeFirst` 正确移除、`putOnTop/putOnBottom`、越界抛出、`unorderedSnapshot` 不依赖牌序、`orderedSnapshot` 顶部优先、`flip/faceUp` 不改牌序；
   - 确定性：同种子两个牌堆构造后及重复 `shuffle()` 后顺序一致，再次洗牌改变顺序；`draw()` 序列可复现；空牌堆 `draw()` 抛出；
