@@ -2,6 +2,7 @@
 #include "../src/gui.cpp"
 #include <iostream>
 #include <cassert>
+#include <cstring>
 using namespace ui;
 static bool closed=false;
 static void CALLBACK closeTestWindow(HWND,UINT,UINT_PTR timer,DWORD) {
@@ -24,13 +25,36 @@ static void render(App& a,const wchar_t* file,int w=1200,int h=740) {
     Bitmap image(w,h,PixelFormat32bppARGB);
     {
         Graphics g(&image);
-        if(a.page==Page::Table) {
-            if(a.work.active().game().view().tarot.empty()) { Scene draw(a,g,w,h); }
-            else { TarotScene draw(a,g,w,h); }
-        } else { MenuScene draw(a,g,w,h); }
+        a.invalidateChromeCache();
+        a.renderCached(g,w,h);
     }
     CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     assert(image.Save(file,&png,nullptr)==Ok);
+}
+static bool sameBitmap(Bitmap& a,Bitmap& b) {
+    if(a.GetWidth()!=b.GetWidth() || a.GetHeight()!=b.GetHeight()) return false;
+    Rect area(0,0,a.GetWidth(),a.GetHeight());
+    BitmapData da,db;
+    if(a.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&da)!=Ok) return false;
+    if(b.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&db)!=Ok) { a.UnlockBits(&da); return false; }
+    bool same=true;
+    int rowBytes=a.GetWidth()*4;
+    for(int y=0;same && y<int(a.GetHeight());y++) {
+        const void* ra=reinterpret_cast<const BYTE*>(da.Scan0)+y*da.Stride;
+        const void* rb=reinterpret_cast<const BYTE*>(db.Scan0)+y*db.Stride;
+        same=std::memcmp(ra,rb,size_t(rowBytes))==0;
+        if(!same) {
+            const BYTE* pa=static_cast<const BYTE*>(ra),*pb=static_cast<const BYTE*>(rb);
+            for(int x=0;x<rowBytes;x+=4) if(std::memcmp(pa+x,pb+x,4)!=0) {
+                std::fprintf(stderr,"bitmap mismatch at (%d,%d): %08x vs %08x\n",x/4,y,
+                             *reinterpret_cast<const unsigned*>(pa+x),*reinterpret_cast<const unsigned*>(pb+x));
+                break;
+            }
+        }
+    }
+    a.UnlockBits(&da);
+    b.UnlockBits(&db);
+    return same;
 }
 static void click(App& a,int cmd) {
     for(auto it=a.targets.rbegin();it!=a.targets.rend();++it) {
@@ -41,6 +65,7 @@ static void click(App& a,int cmd) {
         a.run(nullptr,cmd);
         return;
     }
+    std::fprintf(stderr,"click target not found: %d\n",cmd);
     assert(false && "click target not found");
 }
 static bool rightClickLogical(App& a,float x,float y) {
@@ -387,6 +412,292 @@ int main() {
         assert(z.debugOrder[2]==1 && z.cardHits.back().index==1);
     }
     {
+        // Dropping a dragged card onto another card inserts it directly above
+        // that target (adjacent in debugOrder), not at the global top.
+        App z;
+        z.work=Workshop(42);
+        z.page=Page::Table;
+        z.debugMode=true;
+        assert(z.work.select(2));
+        assert(z.work.active().deal(42,1));
+        z.run(nullptr,TarotDraw);
+        finishDeal(z);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder.size()==3 && z.debugOrder[0]==0 && z.debugOrder[1]==1 && z.debugOrder[2]==2);
+        assert(z.debugPointerDown(int(z.dx+540*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugDrag.index==2);
+        assert(z.debugPointerMove(int(z.dx+160*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugDrag.dragging);
+        assert(z.debugOrder[0]==0 && z.debugOrder[1]==1 && z.debugOrder[2]==2);
+        render(z,L"debug-insert-drag.png");
+        assert(z.cardHits.back().index==2);
+        z.debugPointerUp(nullptr);
+        assert(!z.debugDrag.dragging);
+        assert(z.debugOrder[0]==0 && z.debugOrder[1]==2 && z.debugOrder[2]==1);
+        render(z,L"debug-insert-drop.png");
+        assert(z.cardHits[0].index==0 && z.cardHits[1].index==2 && z.cardHits[2].index==1);
+        for(const auto& h:z.cardHits) if(h.index==2) assert(std::fabs(h.pose.cx-160.f)<.01f);
+
+        // One "lower one layer" now puts the dragged card directly below the
+        // target card; the two are adjacent in the new order.
+        assert(rightClickLogical(z,160.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==2);
+        render(z,L"debug-menu.png");
+        click(z,DebugLayerDown);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder[0]==2 && z.debugOrder[1]==0 && z.debugOrder[2]==1);
+        assert(z.cardHits[0].index==2 && z.cardHits[1].index==0 && z.cardHits[2].index==1);
+
+        // Explicit top / bottom commands.
+        assert(rightClickLogical(z,160.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==0);
+        render(z,L"debug-menu.png");
+        click(z,DebugBringTop);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder[0]==2 && z.debugOrder[1]==1 && z.debugOrder[2]==0);
+        assert(z.cardHits.back().index==0);
+        assert(rightClickLogical(z,160.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==0);
+        render(z,L"debug-menu.png");
+        click(z,DebugSendBottom);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder[0]==0 && z.debugOrder[1]==2 && z.debugOrder[2]==1);
+        assert(z.cardHits.front().index==0);
+    }
+    {
+        // Dropping on empty table still brings the dragged card to the top;
+        // cancelling a drag leaves debugOrder untouched.
+        App z;
+        z.work=Workshop(42);
+        z.page=Page::Table;
+        z.debugMode=true;
+        assert(z.work.select(2));
+        assert(z.work.active().deal(42,1));
+        z.run(nullptr,TarotDraw);
+        finishDeal(z);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugPointerDown(int(z.dx+160*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugPointerMove(int(z.dx+850*z.scale),int(z.dy+300*z.scale)));
+        assert(z.debugDrag.dragging);
+        z.debugPointerUp(nullptr);
+        assert(z.debugOrder[0]==1 && z.debugOrder[1]==2 && z.debugOrder[2]==0);
+        render(z,L"debug-insert-drop.png");
+        assert(z.cardHits.back().index==0);
+        assert(std::fabs(z.cardHits.back().pose.cx-850.f)<.01f);
+
+        App z2;
+        z2.work=Workshop(42);
+        z2.page=Page::Table;
+        z2.debugMode=true;
+        assert(z2.work.select(2));
+        assert(z2.work.active().deal(42,1));
+        z2.run(nullptr,TarotDraw);
+        finishDeal(z2);
+        render(z2,L"tarot3-drawn.png");
+        assert(z2.debugPointerDown(int(z2.dx+350*z2.scale),int(z2.dy+380*z2.scale)));
+        assert(z2.debugPointerMove(int(z2.dx+850*z2.scale),int(z2.dy+300*z2.scale)));
+        assert(z2.debugDrag.dragging);
+        z2.debugCancelDrag();
+        assert(!z2.debugDrag.dragging && !z2.staticFrameValid);
+        render(z2,L"tarot3-drawn.png");
+        assert(z2.debugOrder[0]==0 && z2.debugOrder[1]==1 && z2.debugOrder[2]==2);
+        for(const auto& h:z2.cardHits) if(h.index==1) assert(std::fabs(h.pose.cx-350.f)<.01f);
+    }
+    {
+        App c;
+        c.work=Workshop(42);
+        c.page=Page::Main;
+        c.invalidateChromeCache();
+        Bitmap b1(1200,740,PixelFormat32bppPARGB);
+        Graphics g1(&b1);
+        assert(c.renderCached(g1,1200,740));
+        assert(c.staticFrameValid && c.staticFrameW==1200 && c.staticFrameH==740);
+        assert(c.worldFullW==1200 && c.worldFullH==740 && c.targets.size()>0);
+        size_t menuTargets=c.targets.size(),menuHits=c.cardHits.size();
+        Bitmap b2(1200,740,PixelFormat32bppPARGB);
+        Graphics g2(&b2);
+        assert(c.renderCached(g2,1200,740));
+        assert(c.staticFrameValid && c.targets.size()==menuTargets && c.cardHits.size()==menuHits);
+        Bitmap b3(900,600,PixelFormat32bppPARGB);
+        Graphics g3(&b3);
+        assert(c.renderCached(g3,900,600));
+        assert(c.staticFrameValid && c.staticFrameW==900 && c.staticFrameH==600);
+        assert(c.worldFullW==900 && c.worldFullH==600);
+        c.work=Workshop(42);
+        c.work.select(0);
+        c.page=Page::Table;
+        c.invalidateChromeCache();
+        c.run(nullptr,StartDeal);
+        assert(c.dealMotion.active);
+        Bitmap b4(1200,740,PixelFormat32bppPARGB);
+        Graphics g4(&b4);
+        assert(c.renderCached(g4,1200,740));
+        assert(c.chromeFrameValid && c.chromeFrameW==1200 && c.chromeFrameH==740);
+        assert(c.worldTableW==1200 && c.worldTableH==740 && c.chromeCards.size()==8);
+        size_t animTargets=c.targets.size(),animCards=c.chromeCards.size();
+        c.advanceDeal(100.f);
+        assert(c.dealMotion.active);
+        Bitmap b5(1200,740,PixelFormat32bppPARGB);
+        Graphics g5(&b5);
+        assert(c.renderCached(g5,1200,740));
+        assert(c.chromeFrameValid && c.chromeCards.size()==animCards && c.targets.size()==animTargets);
+        double t0=c.dealMotion.lastTick;
+        float before=c.dealMotion.elapsed;
+        c.tickAnimations(t0+10.0);
+        assert(c.dealMotion.elapsed>before+5.f && c.dealMotion.elapsed<before+15.f);
+        c.resyncAnimationClock(t0+1000.0);
+        c.tickAnimations(t0+1010.0);
+        assert(c.dealMotion.active && c.dealMotion.elapsed<before+25.f);
+        c.tickAnimations(t0+1010.0+100000.0);
+        assert(!c.animationActive() && !c.chromeFrameValid);
+    }
+    {
+        // A window-size change must drop old-size caches and pending patches so
+        // the next paint rebuilds the entire client area for the new size.
+        App rz;
+        rz.work=Workshop(42);
+        rz.work.select(0);
+        rz.page=Page::Table;
+        rz.invalidateChromeCache();
+        rz.backBuffer.reset(new Bitmap(1200,740,PixelFormat32bppPARGB));
+        rz.backBufferW=1200; rz.backBufferH=740;
+        rz.hoverPatchPending=true; rz.staticFrameHot=Save;
+        Bitmap rz1(1200,740,PixelFormat32bppPARGB);
+        Graphics rzg1(&rz1);
+        assert(rz.renderCached(rzg1,1200,740));
+        assert(rz.staticFrameValid && rz.worldTableW==1200 && rz.worldTableH==740);
+        rz.handleResize();
+        assert(!rz.staticFrameValid && !rz.chromeFrameValid);
+        assert(rz.staticFrame==nullptr && rz.chromeFrame==nullptr && rz.backBuffer==nullptr);
+        assert(rz.backBufferW==0 && rz.backBufferH==0 && rz.staticFrameW==0 && rz.staticFrameH==0);
+        assert(!rz.hoverPatchPending && !rz.dragPatchPending && !rz.settingsDealPatch && !rz.settingsFlipPatch);
+        assert(rz.cardHits.empty() && rz.targets.empty() && rz.staticFrameHot==None);
+        assert(rz.worldTableW==1200 && rz.worldTableH==740);
+        Bitmap rz2(1600,900,PixelFormat32bppPARGB);
+        Graphics rzg2(&rz2);
+        assert(rz.renderCached(rzg2,1600,900));
+        assert(rz.staticFrameValid && rz.staticFrameW==1600 && rz.staticFrameH==900);
+        assert(rz.worldTableW==1600 && rz.worldTableH==900);
+        assert(rz.renderCached(rzg1,1200,740));
+        assert(rz.staticFrameValid && rz.staticFrameW==1200 && rz.staticFrameH==740);
+        assert(rz.worldTableW==1200 && rz.worldTableH==740);
+        rz.openFrameLog(L"frame-test.csv");
+        rz.writeFrameLog(1000.0,16.7,2.0,1.5,0.4,12.0,0.2,16.8,1200,740);
+        rz.closeFrameLog();
+        FILE* fr=_wfopen(L"frame-test.csv",L"rb");
+        assert(fr!=nullptr);
+        char logBuf[512]={};
+        size_t got=std::fread(logBuf,1,sizeof(logBuf)-1,fr);
+        std::fclose(fr);
+        assert(got>0);
+        std::string logText(logBuf,got);
+        assert(logText.find("frame,qpc_ms,tick_dt_ms,update_ms,paint_ms,present_ms,flush_ms")!=std::string::npos);
+        assert(logText.find("\n1,1000.000,16.700,2.000,1.500,0.400,12.000,0.200,16.800,1200,740")!=std::string::npos);
+        _wremove(L"frame-test.csv");
+    }
+    {
+        // Hover changes are patched only in the old/new target regions.
+        App h;
+        h.work=Workshop(42);
+        h.page=Page::Main;
+        h.invalidateChromeCache();
+        Bitmap hb1(1200,740,PixelFormat32bppPARGB);
+        Graphics hg1(&hb1);
+        assert(h.renderCached(hg1,1200,740));
+        int oldHot=h.hot;
+        h.hot=OpenPlay;
+        h.hoverChanged(oldHot,h.hot);
+        assert(h.hoverPatchPending);
+        Bitmap hb2(1200,740,PixelFormat32bppPARGB);
+        Graphics hg2(&hb2);
+        assert(h.renderCached(hg2,1200,740));
+        assert(!h.hoverPatchPending && h.staticFrameHot==OpenPlay);
+        h.invalidateChromeCache();
+        Bitmap hb3(1200,740,PixelFormat32bppPARGB);
+        Graphics hg3(&hb3);
+        assert(h.renderCached(hg3,1200,740));
+        assert(sameBitmap(hb2,hb3));
+        oldHot=h.hot;
+        h.hot=None;
+        h.hoverChanged(oldHot,h.hot);
+        Bitmap hb4(1200,740,PixelFormat32bppPARGB);
+        Graphics hg4(&hb4);
+        assert(h.renderCached(hg4,1200,740));
+        h.invalidateChromeCache();
+        Bitmap hb5(1200,740,PixelFormat32bppPARGB);
+        Graphics hg5(&hb5);
+        assert(h.renderCached(hg5,1200,740));
+        assert(sameBitmap(hb4,hb5));
+
+        // Settings slider changes only patch the track and current-value regions.
+        App st;
+        st.work=Workshop(42);
+        st.page=Page::Settings;
+        st.settingsPath.clear();
+        st.invalidateChromeCache();
+        Bitmap sb1(1200,740,PixelFormat32bppPARGB);
+        Graphics sg1(&sb1);
+        assert(st.renderCached(sg1,1200,740));
+        st.setDealSpeedIndex(3);
+        assert(st.settingsDealPatch);
+        Bitmap sb2(1200,740,PixelFormat32bppPARGB);
+        Graphics sg2(&sb2);
+        assert(st.renderCached(sg2,1200,740));
+        assert(!st.settingsDealPatch);
+        st.setFlipSpeedIndex(1);
+        assert(st.settingsFlipPatch);
+        Bitmap sb3(1200,740,PixelFormat32bppPARGB);
+        Graphics sg3(&sb3);
+        assert(st.renderCached(sg3,1200,740));
+        assert(!st.settingsFlipPatch);
+        st.invalidateChromeCache();
+        Bitmap sb4(1200,740,PixelFormat32bppPARGB);
+        Graphics sg4(&sb4);
+        assert(st.renderCached(sg4,1200,740));
+        assert(sameBitmap(sb3,sb4));
+
+        // Debug drag patches the dragged card's old/new bounds each frame.
+        App d;
+        d.work=Workshop(42);
+        assert(d.work.select(2));
+        assert(d.work.active().deal(42,1));
+        d.page=Page::Table;
+        d.debugMode=true;
+        d.run(nullptr,TarotDraw);
+        finishDeal(d);
+        d.invalidateChromeCache();
+        Bitmap db0(1200,740,PixelFormat32bppPARGB);
+        Graphics dg0(&db0);
+        assert(d.renderCached(dg0,1200,740));
+        assert(d.cardHits.size()==3);
+        CardPose p1;
+        for(const auto& ch:d.cardHits) if(ch.index==1) { p1=ch.pose; break; }
+        int px=int(d.dx+p1.cx*d.scale),py=int(d.dy+p1.cy*d.scale);
+        assert(d.debugPointerDown(px,py));
+        assert(d.debugPointerMove(px+80,py+30));
+        assert(d.debugDrag.dragging && d.dragPatchPending);
+        Bitmap db1(1200,740,PixelFormat32bppPARGB);
+        Graphics dg1(&db1);
+        assert(d.renderCached(dg1,1200,740));
+        assert(!d.dragPatchPending);
+        assert(d.cardHits.size()==3);
+        for(const auto& ch:d.cardHits) if(ch.index==1) {
+            assert(std::fabs(ch.pose.cx-(p1.cx+80.f))<.01f);
+            assert(std::fabs(ch.pose.cy-(p1.cy+30.f))<.01f);
+        }
+        d.debugPointerUp(nullptr);
+        assert(!d.debugDrag.dragging && !d.staticFrameValid);
+        Bitmap db2(1200,740,PixelFormat32bppPARGB);
+        Graphics dg2(&db2);
+        assert(d.renderCached(dg2,1200,740));
+        assert(d.staticFrameValid);
+        d.invalidateChromeCache();
+        Bitmap db3(1200,740,PixelFormat32bppPARGB);
+        Graphics dg3(&db3);
+        assert(d.renderCached(dg3,1200,740));
+        assert(sameBitmap(db2,db3));
+    }
+    {
         App s;
         s.page=Page::Main;
         render(s,L"menu.png");
@@ -402,8 +713,12 @@ int main() {
         assert(s.speed.deal==0);
         s.settingsPointerMove(int(s.dx+700*s.scale),dealY);
         assert(s.speed.deal==2);
+        assert(s.settingsSavePending);
+        assert(GetFileAttributesW(L"settings.cfg")==INVALID_FILE_ATTRIBUTES);
         s.settingsPointerUp();
         assert(s.settingsDrag==0);
+        assert(!s.settingsSavePending);
+        assert(GetFileAttributesW(L"settings.cfg")!=INVALID_FILE_ATTRIBUTES);
 
         int flipY=int(s.dy+352*s.scale);
         assert(s.settingsPointerDown(int(s.dx+520*s.scale),flipY));
@@ -460,6 +775,7 @@ int main() {
         s.setReduceMotion(false);
         s.setDealSpeedIndex(2);
         s.setFlipSpeedIndex(2);
+        s.flushSettings();
         App restored;
         assert(restored.speed.deal==2 && restored.speed.flip==2 && !restored.speed.reduceMotion);
         _wremove(L"settings.cfg");

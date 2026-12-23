@@ -620,4 +620,154 @@ int main(int argc,char** argv) {
             tarotStage.game().view().buttons[0].code==TarotDraw &&
             unchanged(tarotStage,StartDeal);
     check(dealOk,"17 Deal stage: waiting, StartDeal, replay and restore");
+
+    // 18: Deck<CardT> primitives and optional unordered-view/search rules.
+    {
+        bool ok=true;
+        Deck<PokerCard> d(PokerCard::standardPack(),1234);
+        ok=ok && d.size()==52 && !d.empty();
+        ok=ok && d.peek(0).id()==d.top(1)[0].id() && d.top(3)[2].id()==d.peek(2).id();
+        auto before=d.orderedSnapshot();
+        int pos=d.find([](const PokerCard& c){ return c.id()==7; });
+        ok=ok && pos>=0 && pos<52 && d.peek(pos).id()==7;
+        bool same=true;
+        auto after=d.orderedSnapshot();
+        for(size_t i=0;i<before.size();++i) same=same && before[i].id()==after[i].id();
+        ok=ok && same && d.size()==52;
+        int sp=d.find([](const PokerCard& c){ return c.suit()==0; });
+        ok=ok && sp>=0 && d.peek(sp).suit()==0;
+        for(int p=0;p<sp;p++) ok=ok && d.peek(p).suit()!=0;
+        auto u=d.unorderedSnapshot();
+        auto sorted=PokerCard::standardPack();
+        std::sort(sorted.begin(),sorted.end(),[](const PokerCard& a,const PokerCard& b){ return a.name()<b.name(); });
+        ok=ok && u.size()==52;
+        for(size_t i=0;i<u.size() && i<sorted.size();++i) ok=ok && u[i].id()==sorted[i].id();
+        ok=ok && !d.faceUp();
+        d.flip();
+        ok=ok && d.faceUp() && d.peek(0).id()==after[0].id();
+        d.flip();
+        ok=ok && !d.faceUp();
+        PokerCard taken=d.takeAt(pos);
+        ok=ok && taken.id()==7 && d.size()==51;
+        ok=ok && d.find([](const PokerCard& c){ return c.id()==7; })<0;
+        PokerCard first=PokerCard(0);
+        ok=ok && d.takeFirst([](const PokerCard& c){ return c.suit()==1; },first) && first.suit()==1;
+        d.putOnTop(taken);
+        ok=ok && d.peek(0).id()==7;
+        d.putOnBottom(taken);
+        ok=ok && d.peek(d.size()-1).id()==7;
+        bool threw=false;
+        try { d.peek(d.size()); } catch(const std::out_of_range&) { threw=true; }
+        ok=ok && threw;
+        threw=false;
+        try { d.takeAt(-1); } catch(const std::out_of_range&) { threw=true; }
+        ok=ok && threw;
+        Deck<PokerCard> s1(PokerCard::standardPack(),77),s2(PokerCard::standardPack(),77);
+        s1.shuffle(); s2.shuffle();
+        auto s1o=s1.orderedSnapshot(),s2o=s2.orderedSnapshot();
+        same=true;
+        for(size_t i=0;i<s1o.size();++i) same=same && s1o[i].id()==s2o[i].id();
+        ok=ok && same;
+        auto pre=s1.orderedSnapshot();
+        s1.shuffle();
+        auto post=s1.orderedSnapshot();
+        bool changed=false;
+        for(size_t i=0;i<pre.size();++i) changed=changed || pre[i].id()!=post[i].id();
+        ok=ok && changed;
+        Deck<PokerCard> empty;
+        ok=ok && empty.empty() && empty.size()==0;
+        threw=false;
+        try { empty.draw(); } catch(const std::out_of_range&) { threw=true; }
+        ok=ok && threw;
+
+        Deck<PokerCard> rule(PokerCard::standardPack(),555);
+        DeckRuleOptions off;
+        ok=ok && visibleDeckCards(rule,off).empty();
+        PokerCard found(0);
+        std::vector<Text> log;
+        auto denied=searchDeck(rule,off,[](const PokerCard& c){ return c.id()==10; },&found,&log);
+        ok=ok && denied.outcome==DeckSearchOutcome::NotAllowed &&
+                rule.size()==52 && log.empty() && found.id()!=10;
+        DeckRuleOptions viewOnly;
+        viewOnly.allowUnorderedView=true;
+        auto viewCards=visibleDeckCards(rule,viewOnly);
+        ok=ok && viewCards.size()==52 && viewCards[0].id()==rule.unorderedSnapshot()[0].id();
+        denied=searchDeck(rule,viewOnly,[](const PokerCard& c){ return c.id()==10; },&found,&log);
+        ok=ok && denied.outcome==DeckSearchOutcome::NotAllowed && rule.size()==52 && log.empty();
+        DeckRuleOptions searchOnly;
+        searchOnly.allowSearch=true;
+        denied=searchDeck(rule,searchOnly,[](const PokerCard& c){ return c.id()==10; },&found,&log);
+        ok=ok && denied.outcome==DeckSearchOutcome::NotAllowed && rule.size()==52 && log.empty();
+        DeckRuleOptions ordered=off;
+        ordered.allowOrderedView=true;
+        auto ordCards=visibleDeckCards(rule,ordered);
+        ok=ok && ordCards.size()==52 && ordCards[0].id()==rule.peek(0).id() &&
+                ordCards[51].id()==rule.peek(51).id();
+
+        DeckRuleOptions searchOn;
+        searchOn.allowUnorderedView=true;
+        searchOn.allowSearch=true;
+        Deck<PokerCard> rs1(PokerCard::standardPack(),777),rs2(PokerCard::standardPack(),777);
+        PokerCard c1(0),c2(0);
+        std::vector<Text> l1,l2;
+        auto a1=searchDeck(rs1,searchOn,[](const PokerCard& c){ return c.id()==10; },&c1,&l1);
+        auto a2=searchDeck(rs2,searchOn,[](const PokerCard& c){ return c.id()==10; },&c2,&l2);
+        ok=ok && a1.outcome==DeckSearchOutcome::Found && a2.outcome==DeckSearchOutcome::Found &&
+                c1.id()==10 && c2.id()==10 && a1.actionConsumed && a1.shuffled &&
+                rs1.size()==51 && rs2.size()==51;
+        ok=ok && rs1.find([](const PokerCard& c){ return c.id()==10; })<0;
+        ok=ok && l1==l2 && l1.size()==1 && a1.shuffled==a2.shuffled;
+        auto r1=rs1.orderedSnapshot(),r2=rs2.orderedSnapshot();
+        same=true;
+        for(size_t i=0;i<r1.size();++i) same=same && r1[i].id()==r2[i].id();
+        ok=ok && same;
+        // The shuffle after search is deterministic from the deck's RNG state.
+        Deck<PokerCard> r3(PokerCard::standardPack(),777);
+        DeckRuleOptions noShuffle;
+        noShuffle.allowUnorderedView=true;
+        noShuffle.allowSearch=true;
+        noShuffle.shuffleAfterSearch=false;
+        PokerCard c3(0);
+        auto a3=searchDeck(r3,noShuffle,[](const PokerCard& c){ return c.id()==10; },&c3,nullptr);
+        ok=ok && a3.outcome==DeckSearchOutcome::Found && !a3.shuffled && r3.size()==51;
+        // Not found: no card removed; miss may consume an action and/or shuffle.
+        DeckRuleOptions miss=noShuffle;
+        miss.shuffleOnSearchMiss=true;
+        miss.consumeActionOnMiss=true;
+        Deck<PokerCard> m1(PokerCard::standardPack(),777),m2(PokerCard::standardPack(),777);
+        auto m1before=m1.orderedSnapshot();
+        auto missRes=searchDeck(m1,miss,[](const PokerCard& c){ return c.id()>52; },&c3,nullptr);
+        ok=ok && missRes.outcome==DeckSearchOutcome::NotFound && missRes.actionConsumed &&
+                missRes.shuffled && m1.size()==52;
+        m2.shuffle();
+        auto m1o=m1.orderedSnapshot(),m2o=m2.orderedSnapshot();
+        same=true;
+        for(size_t i=0;i<m1o.size();++i) same=same && m1o[i].id()==m2o[i].id();
+        ok=ok && same;
+        Deck<PokerCard> m3(PokerCard::standardPack(),777);
+        auto m3before=m3.orderedSnapshot();
+        auto missSoft=searchDeck(m3,noShuffle,[](const PokerCard& c){ return c.id()>52; },&c3,nullptr);
+        auto m3after=m3.orderedSnapshot();
+        same=true;
+        for(size_t i=0;i<m3before.size();++i) same=same && m3before[i].id()==m3after[i].id();
+        ok=ok && missSoft.outcome==DeckSearchOutcome::NotFound && !missSoft.actionConsumed &&
+                !missSoft.shuffled && same;
+        // Tarot pack also works with the same template, and flip is only a
+        // pile-level flag (the card identity and order do not change).
+        Deck<TarotCard> td(TarotCard::majorPack(),909);
+        ok=ok && td.size()==22;
+        auto to=td.orderedSnapshot();
+        td.flip();
+        auto tf=td.orderedSnapshot();
+        same=true;
+        for(size_t i=0;i<to.size();++i) same=same && to[i].number()==tf[i].number();
+        ok=ok && td.faceUp() && same;
+        // Existing game seed streams remain unchanged for the default rules.
+        Session bj0(0,42),tr0(1,42);
+        ok=ok && bj0.act(StartDeal) && tr0.act(StartDeal) &&
+                bj0.encode().find("WORKSHOP")==std::string::npos &&
+                bj0.game().view().bottom.size()==2 && tr0.game().view().bottom.size()==8 &&
+                !bj0.game().view().awaitingDeal && !tr0.game().view().awaitingDeal;
+        check(ok,"18 Deck draw/shuffle/peek/find/snapshots/flip and optional search rules");
+    }
 }

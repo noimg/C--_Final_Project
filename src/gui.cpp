@@ -11,15 +11,22 @@ struct CardSpeedSettings {
 };
 static const float kDealSpeedScale[5]={0.80f,0.90f,1.00f,1.10f,1.25f};
 static const int kFlipSpeedMs[5]={350,425,500,575,650};
+static double monotonicMs() {
+    LARGE_INTEGER f,t;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return double(t.QuadPart)*1000.0/double(f.QuadPart);
+}
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
     OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,
     SwitchOne=410,SwitchThree=411,TarotFocus=420,OpenSettings=430,ToggleReduceMotion=431,ResetSettings=432,
-    DebugLayerUp=440,DebugLayerDown=441
+    DebugLayerUp=440,DebugLayerDown=441,DebugBringTop=442,DebugSendBottom=443
 };
 enum class Page { Main,Select,History,Table,Settings };
 struct Target { Box box; int cmd; };
 struct CardHit { int index; CardVisual visual; CardPose pose; };
+struct CardRequest { CardVisual visual; CardPose pose; int dealOrder; };
 struct DebugOverride { bool flipped=false; float rotation=0; float dx=0,dy=0; };
 struct CardMotion {
     enum Type { Flip,Rotate };
@@ -29,7 +36,7 @@ struct CardMotion {
     bool fromFace=false,toFace=false;
     float fromAngle=0,toAngle=0;
     float elapsed=0,duration=1;
-    unsigned long long lastTick=0;
+    double lastTick=0;
 };
 struct DealMotion {
     bool active=false;
@@ -38,13 +45,14 @@ struct DealMotion {
     int count=0;
     int revealThrough=-1;
     float fromX=100,fromY=337,fromScale=.86f,fromRotation=-4.f;
-    unsigned long long lastTick=0;
+    double lastTick=0;
 };
 struct DebugMenuState { bool open=false; int index=-1; float x=0,y=0; bool canFlip=false; };
 struct DebugDrag {
     bool pressed=false,dragging=false;
     int index=-1,pendingCommand=None;
-    float startLX=0,startLY=0,grabX=0,grabY=0,baseCx=0,baseCy=0,halfW=0,halfH=0;
+    float startLX=0,startLY=0,lastLX=0,lastLY=0,grabX=0,grabY=0,baseCx=0,baseCy=0,halfW=0,halfH=0;
+    float oldDx=0,oldDy=0;
 };
 static std::string trimSetting(const std::string& s) {
     size_t a=0,b=s.size();
@@ -85,12 +93,29 @@ static int sliderIndexFromX(float x,const Box& track) {
     int index=int(std::floor(((x-track.x)/track.w)*4.f+0.5f));
     return std::max(0,std::min(4,index));
 }
+static Box unionBox(Box a,Box b) {
+    float x0=std::min(a.x,b.x),y0=std::min(a.y,b.y);
+    float x1=std::max(a.x+a.w,b.x+b.w),y1=std::max(a.y+a.h,b.y+b.h);
+    return {x0,y0,x1-x0,y1-y0};
+}
+static Box cardDirtyBounds(CardKind kind,const CardPose& p) {
+    float w=kind==CardKind::Poker?106.f:250.f,h=kind==CardKind::Poker?148.f:430.f;
+    float sx=p.scale*std::max(.001f,std::fabs(p.squashX)),sy=p.scale;
+    float a=p.rotation*3.14159265f/180.f;
+    float c=std::fabs(std::cos(a)),s=std::fabs(std::sin(a));
+    float bw=(c*w*sx+s*h*sy)*(1.f+.035f*std::max(0.f,std::min(1.f,p.lift)));
+    float bh=(s*w*sx+c*h*sy)*(1.f+.035f*std::max(0.f,std::min(1.f,p.lift)));
+    float shiftY=-7.f*p.scale*std::max(0.f,std::min(1.f,p.lift));
+    float margin=12.f*p.scale+4.f;
+    return {p.cx-bw*.5f-margin,p.cy+shiftY-bh*.5f-margin,bw+margin*2.f,bh+margin*2.f};
+}
 struct App {
     std::mt19937 rng;
     Workshop work;
     Text file,toast;
     CardSpeedSettings speed;
     Text settingsPath;
+    bool settingsSavePending=false;
     int settingsDrag=0;
     int hot=None,dialog=None,scroll=0;
     int tarotFocus=-1;
@@ -109,6 +134,133 @@ struct App {
     DealMotion dealMotion;
     float scale=1,dx=0,dy=0;
     std::unique_ptr<Bitmap> felt;
+    std::unique_ptr<Bitmap> worldTable,worldFull;
+    int worldTableW=0,worldTableH=0,worldFullW=0,worldFullH=0;
+    CardArtCache cardSprites;
+    bool captureChrome=false;
+    std::vector<CardRequest> capturedCards;
+    bool staticFrameValid=false,chromeFrameValid=false;
+    int staticFrameW=0,staticFrameH=0,chromeFrameW=0,chromeFrameH=0;
+    std::unique_ptr<Bitmap> staticFrame,chromeFrame;
+    std::vector<Target> staticTargets,chromeTargets;
+    std::vector<CardHit> staticHits;
+    std::vector<CardRequest> chromeCards;
+    std::unique_ptr<Bitmap> backBuffer;
+    int backBufferW=0,backBufferH=0;
+    int staticFrameHot=None;
+    bool hoverPatchPending=false,settingsDealPatch=false,settingsFlipPatch=false,dragPatchPending=false;
+    Box dragPatchBox={0,0,0,0};
+    bool patchActive=false;
+    std::vector<Box> patchBoxes;
+    bool frameLogging=false;
+    double lastPaintMs=0,lastPresentMs=0;
+    FILE* frameLog=nullptr;
+    unsigned long long frameLogIndex=0;
+    double lastPresentedMs=0;
+    void closeFrameLog() {
+        if(frameLog) { std::fclose(frameLog); frameLog=nullptr; }
+    }
+    void openFrameLog(const Text& path) {
+        closeFrameLog();
+        if(path.empty() || !(frameLog=_wfopen(path.c_str(),L"wb"))) return;
+        std::fprintf(frameLog,"frame,qpc_ms,tick_dt_ms,update_ms,paint_ms,present_ms,flush_ms,deadline_late_ms,presented_gap_ms,client_w,client_h\n");
+        std::fflush(frameLog);
+        frameLogIndex=0;
+        lastPresentedMs=0;
+    }
+    void writeFrameLog(double now,double tickDt,double updateMs,double paintMs,double presentMs,double flushMs,
+                       double lateMs,double gapMs,int w,int h) {
+        if(!frameLog) return;
+        std::fprintf(frameLog,"%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d\n",
+                     ++frameLogIndex,now,tickDt,updateMs,paintMs,presentMs,flushMs,lateMs,gapMs,w,h);
+        std::fflush(frameLog);
+    }
+    void handleResize() {
+        // A new client size makes every old-size cached frame invalid. Drop the
+        // static/chrome/back-buffer bitmaps and any pending partial patches so
+        // the next paint rebuilds a complete frame from scratch.
+        staticFrameValid=false;
+        chromeFrameValid=false;
+        clearPatchPending();
+        staticFrame.reset();
+        chromeFrame.reset();
+        backBuffer.reset();
+        staticFrameW=staticFrameH=0;
+        chromeFrameW=chromeFrameH=0;
+        backBufferW=backBufferH=0;
+        staticTargets.clear();
+        chromeTargets.clear();
+        staticHits.clear();
+        chromeCards.clear();
+        capturedCards.clear();
+        cardHits.clear();
+        targets.clear();
+        hot=None;
+        staticFrameHot=None;
+        patchActive=false;
+        patchBoxes.clear();
+    }
+    void clearPatchPending() {
+        hoverPatchPending=false;
+        settingsDealPatch=false;
+        settingsFlipPatch=false;
+        dragPatchPending=false;
+        dragPatchBox={0,0,0,0};
+    }
+    void invalidateChromeCache() { staticFrameValid=false; chromeFrameValid=false; clearPatchPending(); }
+    void invalidateStaticFrameCache() { staticFrameValid=false; clearPatchPending(); }
+    bool renderCached(Graphics& g,int w,int h);
+    bool patchStaticFrame();
+    void applyPatchClip(Graphics& g) {
+        if(!patchActive || patchBoxes.empty()) return;
+        GraphicsPath clip;
+        for(const auto& b:patchBoxes) clip.AddRectangle(RectF(b.x,b.y,b.w,b.h));
+        g.SetClip(&clip,CombineModeReplace);
+    }
+    void hoverChanged(int oldHot,int newHot) {
+        if(oldHot==newHot) return;
+        if(staticFrameValid && !motion.active && !dealMotion.active) hoverPatchPending=true;
+        else invalidateChromeCache();
+    }
+    void noteSettingChanged(bool deal) {
+        if(page==Page::Settings && staticFrameValid && dialog==None && !motion.active && !dealMotion.active) {
+            if(deal) settingsDealPatch=true;
+            else settingsFlipPatch=true;
+        } else invalidateChromeCache();
+    }
+    void markDebugCardMoved(CardKind kind,const CardPose& oldPose,const CardPose& newPose) {
+        if(!staticFrameValid || motion.active || dealMotion.active) return;
+        Box d=unionBox(cardDirtyBounds(kind,oldPose),cardDirtyBounds(kind,newPose));
+        dragPatchBox=dragPatchPending?unionBox(dragPatchBox,d):d;
+        dragPatchPending=true;
+    }
+    void drawWorldBase(Graphics& g,int w,int h,int mode) {
+        if(patchActive) return;
+        std::unique_ptr<Bitmap>& cache=mode?worldFull:worldTable;
+        int& cw=mode?worldFullW:worldTableW;
+        int& ch=mode?worldFullH:worldTableH;
+        if(!cache || cw!=w || ch!=h) {
+            cache.reset(new Bitmap(w,h,PixelFormat32bppPARGB));
+            Graphics bg(cache.get());
+            bg.Clear(Color(0xff091718));
+            float sc=std::min(w/1200.f,h/740.f);
+            float ox=(w-1200*sc)/2,oy=(h-740*sc)/2;
+            bg.TranslateTransform(ox,oy);
+            bg.ScaleTransform(sc,sc);
+            if(mode==0) {
+                bg.DrawImage(felt.get(),0,74,914,666);
+            } else {
+                bg.DrawImage(felt.get(),0,0,1200,740);
+                SolidBrush tint(Color(0x30,8,24,24));
+                bg.FillRectangle(&tint,RectF(0,0,1200,740));
+            }
+            cw=w;
+            ch=h;
+        }
+        g.ResetTransform();
+        g.ResetClip();
+        g.DrawImage(cache.get(),0,0);
+    }
     App() : rng(unsigned(GetTickCount()^GetCurrentProcessId()^GetMessageTime())),work(rng()) {
         wchar_t path[MAX_PATH]={};
         GetModuleFileNameW(nullptr,path,MAX_PATH);
@@ -134,6 +286,7 @@ struct App {
     }
     void loadSettings() {
         speed=CardSpeedSettings();
+        settingsSavePending=false;
         if(settingsPath.empty()) return;
         FILE* in=_wfopen(settingsPath.c_str(),L"rb");
         if(!in) return;
@@ -165,26 +318,36 @@ struct App {
         if(!out) return false;
         bool ok=std::fwrite(data.data(),1,data.size(),out)==data.size();
         ok=std::fclose(out)==0 && ok;
-        if(ok && MoveFileExW(tmp.c_str(),settingsPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return true;
+        if(ok && MoveFileExW(tmp.c_str(),settingsPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+            settingsSavePending=false;
+            return true;
+        }
         _wremove(tmp.c_str());
         return false;
+    }
+    void flushSettings() {
+        if(settingsSavePending) saveSettings();
     }
     void setDealSpeedIndex(int index) {
         index=std::max(0,std::min(4,index));
         if(speed.deal!=index) {
             speed.deal=index;
-            saveSettings();
+            noteSettingChanged(true);
+            settingsSavePending=true;
         }
     }
     void setFlipSpeedIndex(int index) {
         index=std::max(0,std::min(4,index));
         if(speed.flip!=index) {
             speed.flip=index;
-            saveSettings();
+            noteSettingChanged(false);
+            settingsSavePending=true;
         }
     }
     void setReduceMotion(bool on) {
         speed.reduceMotion=on;
+        invalidateChromeCache();
+        settingsSavePending=true;
         saveSettings();
     }
     float dealSpeedFactor() const { return kDealSpeedScale[std::max(0,std::min(4,speed.deal))]; }
@@ -223,7 +386,10 @@ struct App {
             if(index!=speed.flip) setFlipSpeedIndex(index);
         }
     }
-    void settingsPointerUp() { settingsDrag=0; }
+    void settingsPointerUp() {
+        settingsDrag=0;
+        flushSettings();
+    }
     int locate(int x,int y) const {
         for(auto it=targets.rbegin();it!=targets.rend();++it)
             if(it->box.hit((x-dx)/scale,(y-dy)/scale)) return it->cmd;
@@ -237,10 +403,15 @@ struct App {
             motion.active=false;
         }
     }
-    void closeDebugMenu() { debugMenu.open=false; }
-    void tickMotion(unsigned long long now) {
+    void closeDebugMenu() {
+        if(debugMenu.open) {
+            debugMenu.open=false;
+            invalidateChromeCache();
+        }
+    }
+    void tickMotion(double now) {
         if(!motion.active) return;
-        unsigned long long dt=now>=motion.lastTick?now-motion.lastTick:0;
+        double dt=now>=motion.lastTick?now-motion.lastTick:0.0;
         motion.lastTick=now;
         advanceMotion(float(dt));
     }
@@ -257,11 +428,21 @@ struct App {
             dealMotion.active=false;
         }
     }
-    void tickDeal(unsigned long long now) {
+    void tickDeal(double now) {
         if(!dealMotion.active) return;
-        unsigned long long dt=now>=dealMotion.lastTick?now-dealMotion.lastTick:0;
+        double dt=now>=dealMotion.lastTick?now-dealMotion.lastTick:0.0;
         dealMotion.lastTick=now;
         advanceDeal(float(dt));
+    }
+    bool animationActive() const { return motion.active || dealMotion.active; }
+    void resyncAnimationClock(double now) {
+        if(motion.active) motion.lastTick=now;
+        if(dealMotion.active) dealMotion.lastTick=now;
+    }
+    void tickAnimations(double now) {
+        if(motion.active) tickMotion(now);
+        if(dealMotion.active) tickDeal(now);
+        if(!animationActive()) invalidateChromeCache();
     }
     void startDeal(HWND hwnd,float fromX,float fromY,int count,float stagger,
                    float duration=340.f,int revealThrough=-1,float flipDuration=500.f,
@@ -282,8 +463,8 @@ struct App {
         dealMotion.fromY=fromY;
         dealMotion.fromScale=fromScale;
         dealMotion.fromRotation=fromRotation;
-        dealMotion.lastTick=GetTickCount64();
-        if(hwnd) SetTimer(hwnd,2,16,nullptr);
+        (void)hwnd;
+        dealMotion.lastTick=monotonicMs();
     }
     bool debugRightClick(int windowX,int windowY) {
         if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
@@ -296,6 +477,7 @@ struct App {
                 debugMenu.x=lx;
                 debugMenu.y=ly;
                 debugMenu.canFlip=!(it->visual.kind==CardKind::Poker && it->visual.id<0);
+                invalidateChromeCache();
                 return true;
             }
         if(debugMenu.open) { closeDebugMenu(); return true; }
@@ -329,16 +511,36 @@ struct App {
         if(it!=debugOrder.end()) debugOrder.erase(it);
         debugOrder.push_back(index);
     }
+    void debugSendToBottom(int index) {
+        debugEnsureOrder();
+        auto it=std::find(debugOrder.begin(),debugOrder.end(),index);
+        if(it!=debugOrder.end()) debugOrder.erase(it);
+        debugOrder.insert(debugOrder.begin(),index);
+    }
+    void debugInsertAbove(int index,int target) {
+        debugEnsureOrder();
+        auto it=std::find(debugOrder.begin(),debugOrder.end(),index);
+        if(it==debugOrder.end()) return;
+        debugOrder.erase(it);
+        if(target<0) { debugOrder.push_back(index); return; }
+        auto t=std::find(debugOrder.begin(),debugOrder.end(),target);
+        if(t==debugOrder.end()) debugOrder.push_back(index);
+        else debugOrder.insert(t+1,index);
+    }
     void debugAction(HWND hwnd,int cmd) {
+        (void)hwnd;
         debugMenu.open=false;
         if(!debugMode || motion.active || dealMotion.active) return;
         if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW &&
-           cmd!=DebugLayerUp && cmd!=DebugLayerDown) return;
+           cmd!=DebugLayerUp && cmd!=DebugLayerDown &&
+           cmd!=DebugBringTop && cmd!=DebugSendBottom) return;
         const CardHit* hit=nullptr;
         for(const auto& h:cardHits) if(h.index==debugMenu.index) { hit=&h; break; }
         if(!hit) return;
         if(cmd==DebugLayerUp) { debugRaiseOne(hit->index); return; }
         if(cmd==DebugLayerDown) { debugLowerOne(hit->index); return; }
+        if(cmd==DebugBringTop) { debugBringToTop(hit->index); return; }
+        if(cmd==DebugSendBottom) { debugSendToBottom(hit->index); return; }
         if(cmd==DebugFlip && hit->visual.kind==CardKind::Poker && hit->visual.id<0) return;
         DebugOverride& ov=debugOverrides[hit->index];
         if(cmd==DebugFlip) {
@@ -350,7 +552,7 @@ struct App {
             motion.toFace=!from;
             motion.elapsed=0;
             motion.duration=float(flipSpeedMs());
-            motion.lastTick=GetTickCount64();
+            motion.lastTick=monotonicMs();
             motion.active=true;
         } else {
             float turn=cmd==DebugRotateCW?90.f:-90.f;
@@ -362,16 +564,24 @@ struct App {
             motion.toAngle=from+turn;
             motion.elapsed=0;
             motion.duration=260.f;
-            motion.lastTick=GetTickCount64();
+            motion.lastTick=monotonicMs();
             motion.active=true;
         }
-        if(hwnd) SetTimer(hwnd,2,16,nullptr);
     }
     void debugCancelDrag() {
+        bool touched=debugDrag.pressed || debugDrag.dragging;
+        if(debugDrag.dragging) {
+            auto ov=debugOverrides.find(debugDrag.index);
+            if(ov!=debugOverrides.end()) {
+                ov->second.dx=debugDrag.oldDx;
+                ov->second.dy=debugDrag.oldDy;
+            }
+        }
         debugDrag.pressed=false;
         debugDrag.dragging=false;
         debugDrag.index=-1;
         debugDrag.pendingCommand=None;
+        if(touched) invalidateStaticFrameCache();
     }
     bool debugPointerDown(int windowX,int windowY) {
         if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
@@ -393,10 +603,14 @@ struct App {
         if(ov!=debugOverrides.end()) { oldDx=ov->second.dx; oldDy=ov->second.dy; }
         debugDrag.baseCx=hit->pose.cx-oldDx;
         debugDrag.baseCy=hit->pose.cy-oldDy;
+        debugDrag.oldDx=oldDx;
+        debugDrag.oldDy=oldDy;
         debugDrag.grabX=lx-hit->pose.cx;
         debugDrag.grabY=ly-hit->pose.cy;
         debugDrag.startLX=lx;
         debugDrag.startLY=ly;
+        debugDrag.lastLX=lx;
+        debugDrag.lastLY=ly;
         debugDrag.index=hit->index;
         debugDrag.pendingCommand=locate(windowX,windowY);
         debugDrag.pressed=true;
@@ -407,11 +621,21 @@ struct App {
         if(!debugDrag.pressed) return false;
         const float s=scale>0?scale:1.f;
         float lx=(windowX-dx)/s,ly=(windowY-dy)/s;
+        debugDrag.lastLX=lx;
+        debugDrag.lastLY=ly;
         if(!debugDrag.dragging) {
             float ax=lx-debugDrag.startLX,ay=ly-debugDrag.startLY;
             if(ax*ax+ay*ay<25.f) return true;
             debugDrag.dragging=true;
-            debugBringToTop(debugDrag.index);
+        }
+        CardPose oldPose;
+        CardKind movedKind=CardKind::Poker;
+        bool hadPose=false;
+        for(const auto& h:cardHits) if(h.index==debugDrag.index) {
+            oldPose=h.pose;
+            movedKind=h.visual.kind;
+            hadPose=true;
+            break;
         }
         float cx=lx-debugDrag.grabX,cy=ly-debugDrag.grabY;
         float loX=debugDrag.halfW,hiX=1200.f-debugDrag.halfW;
@@ -423,12 +647,34 @@ struct App {
         DebugOverride& ov=debugOverrides[debugDrag.index];
         ov.dx=cx-debugDrag.baseCx;
         ov.dy=cy-debugDrag.baseCy;
+        if(hadPose) {
+            CardPose newPose=oldPose;
+            newPose.cx=debugDrag.baseCx+ov.dx;
+            newPose.cy=debugDrag.baseCy+ov.dy;
+            markDebugCardMoved(movedKind,oldPose,newPose);
+        } else invalidateStaticFrameCache();
         return true;
     }
     void debugPointerUp(HWND hwnd) {
         if(!debugDrag.pressed && !debugDrag.dragging) return;
         bool wasDragging=debugDrag.dragging;
         int cmd=debugDrag.pendingCommand;
+        if(wasDragging) {
+            // Drop insertion: put the dragged card directly on top of the
+            // topmost other card under the pointer. Dropping on empty table
+            // still lifts it to the very top.
+            int target=-1;
+            for(auto it=cardHits.rbegin();it!=cardHits.rend();++it) {
+                if(it->index==debugDrag.index) continue;
+                if(cardContains(it->pose,it->visual.kind,debugDrag.lastLX,debugDrag.lastLY)) {
+                    target=it->index;
+                    break;
+                }
+            }
+            debugInsertAbove(debugDrag.index,target);
+            // The drop commits the current pose: avoid reverting it in cancel.
+            debugDrag.dragging=false;
+        }
         debugCancelDrag();
         if(!wasDragging && cmd!=None) run(hwnd,cmd);
     }
@@ -457,12 +703,14 @@ struct App {
         hot=None;
     }
     void run(HWND hwnd,int cmd) {
+        invalidateChromeCache();
         if(cmd==None) {
             if(debugMenu.open) closeDebugMenu();
             return;
         }
         if(cmd==DebugFlip || cmd==DebugRotateCW || cmd==DebugRotateCCW ||
-           cmd==DebugLayerUp || cmd==DebugLayerDown) { debugAction(hwnd,cmd); return; }
+           cmd==DebugLayerUp || cmd==DebugLayerDown ||
+           cmd==DebugBringTop || cmd==DebugSendBottom) { debugAction(hwnd,cmd); return; }
         if(cmd>=TarotFocus && cmd<=TarotFocus+2) {
             if(page==Page::Table) tarotFocus=cmd-TarotFocus;
             return;
@@ -474,11 +722,9 @@ struct App {
         }
         if(motion.active) {
             motion.active=false;
-            if(hwnd) KillTimer(hwnd,2);
         }
         if(dealMotion.active) {
             dealMotion.active=false;
-            if(hwnd) KillTimer(hwnd,2);
         }
         toast.clear();
         hot=None;
@@ -510,6 +756,7 @@ struct App {
         }
         if(page==Page::Settings) {
             if(cmd==Back) {
+                flushSettings();
                 page=Page::Main;
                 dialog=None;
                 scroll=0;
@@ -608,8 +855,7 @@ struct App {
                     motion.toFace=true;
                     motion.elapsed=0;
                     motion.duration=float(flipSpeedMs());
-                    motion.lastTick=GetTickCount64();
-                    if(hwnd) SetTimer(hwnd,2,16,nullptr);
+                    motion.lastTick=monotonicMs();
                 }
             }
         }
@@ -622,11 +868,15 @@ protected:
     struct DebugDraw { int index; CardVisual visual; CardPose pose; };
     App& a;
     std::vector<DebugDraw> debugDraws;
-    explicit Stage(App& app,Graphics& graphics) : Paint(graphics),a(app) {
+    explicit Stage(App& app,Graphics& graphics) : Paint(graphics,&app.cardSprites),a(app) {
         a.cardHits.clear();
         a.cardSequence=0;
     }
     void sceneCard(const CardVisual& base,const CardPose& basePose,int dealOrder=-1) {
+        if(a.captureChrome) {
+            a.capturedCards.push_back({base,basePose,dealOrder});
+            return;
+        }
         int idx=a.cardSequence++;
         if(a.dealMotion.active && dealOrder>=0 &&
            a.dealMotion.elapsed<a.dealMotion.stagger*float(dealOrder)) return;
@@ -695,9 +945,21 @@ protected:
         for(const auto& c:debugDraws)
             if(std::find(order.begin(),order.end(),c.index)==order.end()) order.push_back(c.index);
         a.debugOrder=order;
-        std::sort(debugDraws.begin(),debugDraws.end(),[&order](const DebugDraw& x,const DebugDraw& y){
-            return std::find(order.begin(),order.end(),x.index)-order.begin() <
-                   std::find(order.begin(),order.end(),y.index)-order.begin();
+        // While dragging, only the visual stack is temporarily lifted: the
+        // persisted debugOrder is untouched until drop, where the card is
+        // inserted next to the topmost card under the pointer.
+        std::vector<int> drawOrder=order;
+        if(a.debugDrag.dragging) {
+            auto it=std::find(drawOrder.begin(),drawOrder.end(),a.debugDrag.index);
+            if(it!=drawOrder.end() && it+1!=drawOrder.end()) {
+                int id=*it;
+                drawOrder.erase(it);
+                drawOrder.push_back(id);
+            }
+        }
+        std::sort(debugDraws.begin(),debugDraws.end(),[&drawOrder](const DebugDraw& x,const DebugDraw& y){
+            return std::find(drawOrder.begin(),drawOrder.end(),x.index)-drawOrder.begin() <
+                   std::find(drawOrder.begin(),drawOrder.end(),y.index)-drawOrder.begin();
         });
         for(const auto& c:debugDraws) {
             Paint::drawCard(c.visual,c.pose);
@@ -785,7 +1047,7 @@ protected:
     void debugPopup() {
         if(!a.debugMenu.open) return;
         a.targets.clear();
-        const float pw=224,ph=250;
+        const float pw=224,ph=288;
         float px=std::max(8.f,std::min(1200.f-pw-8.f,a.debugMenu.x+10.f));
         float py=std::max(84.f,std::min(740.f-ph-8.f,a.debugMenu.y+10.f));
         rect({px,py+5,pw,ph},0x40000000,16);
@@ -795,7 +1057,8 @@ protected:
         left(px+50,py+27,L"卡牌调试",17,paper,true);
         line(px+16,py+46,px+pw-16,py+46,border);
         Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30},b3={px+14,py+130,pw-28,30},
-            b4={px+14,py+168,pw-28,30},b5={px+14,py+206,pw-28,30};
+            b4={px+14,py+168,pw-28,30},b5={px+14,py+206,pw-28,30},
+            b6={px+14,py+244,(pw-36)/2,30},b7={px+28+(pw-36)/2,py+244,(pw-36)/2,30};
         if(a.debugMenu.canFlip) button(b1,DebugFlip,L"Flip  翻牌",false,L"",15,10);
         else {
             rect({b1.x,b1.y+3,b1.w,b1.h},0x18000000,10);
@@ -806,6 +1069,8 @@ protected:
         button(b3,DebugRotateCCW,L"逆时针旋转 90°",false,L"",15,10);
         button(b4,DebugLayerUp,L"上移一层",false,L"",15,10);
         button(b5,DebugLayerDown,L"下移一层",false,L"",15,10);
+        button(b6,DebugBringTop,L"置顶",false,L"",15,10);
+        button(b7,DebugSendBottom,L"置底",false,L"",15,10);
     }
 };
 class Scene : public Stage {
@@ -911,10 +1176,10 @@ public:
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
         a.dy=(h-740*a.scale)/2;
-        g.Clear(Color(0xff091718));
+        a.drawWorldBase(g,w,h,0);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
-        g.DrawImage(a.felt.get(),0,74,914,666);
+        a.applyPatchClip(g);
         rect({18,92,878,630},0,56,0x45ead194,1.5f);
         rect({23,97,868,620},0,51,0x20ead194);
         for(float x:{20.5f,893.5f}) diamond(x,407,5,0xadbfa877);
@@ -976,11 +1241,10 @@ public:
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
         a.dy=(h-740*a.scale)/2;
-        g.Clear(Color(0xff091718));
+        a.drawWorldBase(g,w,h,1);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
-        g.DrawImage(a.felt.get(),0,0,1200,740);
-        rect({0,0,1200,740},0x30081818);
+        a.applyPatchClip(g);
         rect({20,88,1160,632},0,30,0x45ead194,1.5f);
         rect({26,94,1148,620},0,26,0x18ead194);
         header(session.index());
@@ -1131,11 +1395,24 @@ public:
     }
 };
 
+class CardLayer : public Stage {
+public:
+    CardLayer(App& app,Graphics& graphics,int w,int h,const std::vector<CardRequest>& requests)
+        : Stage(app,graphics) {
+        a.scale=std::min(w/1200.f,h/740.f);
+        a.dx=(w-1200*a.scale)/2;
+        a.dy=(h-740*a.scale)/2;
+        graphics.TranslateTransform(a.dx,a.dy);
+        graphics.ScaleTransform(a.scale,a.scale);
+        graphics.SetInterpolationMode(InterpolationModeNearestNeighbor);
+        graphics.SetPixelOffsetMode(PixelOffsetModeHalf);
+        for(const auto& r:requests) sceneCard(r.visual,r.pose,r.dealOrder);
+        flushDebugCards();
+    }
+};
+
 class MenuScene : public Stage {
     void backdrop() {
-        g.Clear(Color(0xff091718));
-        g.DrawImage(a.felt.get(),0,0,1200,740);
-        rect({0,0,1200,740},0x30081818);
         rect({26,26,1148,688},0,30,0x45ead194,1.5f);
         rect({32,32,1136,676},0,26,0x18ead194);
         for(float x:{29.f,1171.f}) diamond(x,370,5,0xadbfa877);
@@ -1228,7 +1505,7 @@ class MenuScene : public Stage {
                a.speed.reduceMotion,L"",15,10);
         left(520,486,L"开启后牌直接显示最终状态；调试菜单仍可预览动画",14,dim);
         button({515,565,170,48},ResetSettings,L"恢复默认",false);
-        footer(L"更改立即生效并自动保存  ·  减少动态效果开启时滑条暂不可用");
+        footer(L"更改立即生效，松开或离开时保存  ·  减少动态效果开启时滑条暂不可用");
     }
     void picker() {
         button({1014,32,134,42},Back,L"主界面",false,L"\uE72B",15,10);
@@ -1415,9 +1692,10 @@ public:
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
         a.dy=(h-740*a.scale)/2;
-        g.Clear(Color(0xff091718));
+        a.drawWorldBase(g,w,h,1);
         g.TranslateTransform(a.dx,a.dy);
         g.ScaleTransform(a.scale,a.scale);
+        a.applyPatchClip(g);
         backdrop();
         brand();
         if(app.page==Page::Select) picker();
@@ -1426,6 +1704,155 @@ public:
         else root();
     }
 };
+
+static void drawSceneDirect(App& a,Graphics& g,int w,int h) {
+    if(a.page==Page::Table) {
+        View view=a.work.active().game().view();
+        if(view.tarot.empty()) {
+            Scene scene(a,g,w,h);
+        } else {
+            TarotScene scene(a,g,w,h);
+        }
+    } else {
+        MenuScene scene(a,g,w,h);
+    }
+}
+
+bool App::patchStaticFrame() {
+    if(!staticFrameValid || !staticFrame || staticFrameW<=0 || staticFrameH<=0) return false;
+    std::vector<Box> dirty;
+    bool need=false;
+    auto addLogical=[&](Box b) {
+        float x0=std::max(0.f,b.x),y0=std::max(0.f,b.y);
+        float x1=std::min(1200.f,b.x+b.w),y1=std::min(740.f,b.y+b.h);
+        if(x1>x0 && y1>y0) dirty.push_back({x0,y0,x1-x0,y1-y0});
+    };
+    if(hoverPatchPending) {
+        bool found=false;
+        for(const auto& t:staticTargets) if(t.cmd==staticFrameHot || t.cmd==hot) {
+            addLogical({t.box.x-16.f,t.box.y-16.f,t.box.w+32.f,t.box.h+32.f});
+            found=true;
+        }
+        if(!found && staticFrameHot!=hot) return false;
+        need=true;
+    }
+    if(settingsDealPatch) {
+        addLogical({520,238,360,28});
+        addLogical({1040,232,100,42});
+        need=true;
+    }
+    if(settingsFlipPatch) {
+        addLogical({520,338,360,28});
+        addLogical({1040,332,100,42});
+        need=true;
+    }
+    if(dragPatchPending) { addLogical(dragPatchBox); need=true; }
+    if(!need) return false;
+    const int W=staticFrameW,H=staticFrameH;
+    const float sc=std::min(W/1200.f,H/740.f);
+    const float ox=(W-1200*sc)/2,oy=(H-740*sc)/2;
+    const bool fullWorld=!(page==Page::Table && work.active().game().view().tarot.empty());
+    const bool worldOk=fullWorld?(worldFullW==W && worldFullH==H && worldFull!=nullptr)
+                                :(worldTableW==W && worldTableH==H && worldTable!=nullptr);
+    if(!worldOk) return false;
+    Bitmap* world=fullWorld?worldFull.get():worldTable.get();
+    struct PixelPatch { int x0,y0,x1,y1; };
+    std::vector<PixelPatch> pixels;
+    double area=0;
+    for(const auto& b:dirty) {
+        int x0=std::max(0,int(std::floor(ox+b.x*sc)));
+        int y0=std::max(0,int(std::floor(oy+b.y*sc)));
+        int x1=std::min(W,int(std::ceil(ox+(b.x+b.w)*sc)));
+        int y1=std::min(H,int(std::ceil(oy+(b.y+b.h)*sc)));
+        if(x1<=x0 || y1<=y0) continue;
+        pixels.push_back({x0,y0,x1,y1});
+        area+=double(x1-x0)*double(y1-y0);
+    }
+    if(pixels.empty() || area>0.55*double(W)*double(H)) return false;
+    Graphics sg(staticFrame.get());
+    sg.SetInterpolationMode(InterpolationModeNearestNeighbor);
+    sg.SetPixelOffsetMode(PixelOffsetModeHalf);
+    for(const auto& p:pixels)
+        sg.DrawImage(world,Rect(p.x0,p.y0,p.x1-p.x0,p.y1-p.y0),p.x0,p.y0,p.x1-p.x0,p.y1-p.y0,UnitPixel);
+    if(dragPatchPending) {
+        // The dragged card is in motion; use cheap nearest-neighbour sampling
+        // for the small dirty region and rebuild a clean full frame on release.
+        sg.SetPixelOffsetMode(PixelOffsetModeHalf);
+        sg.SetInterpolationMode(InterpolationModeNearestNeighbor);
+    } else {
+        sg.SetPixelOffsetMode(PixelOffsetModeDefault);
+        sg.SetInterpolationMode(InterpolationModeDefault);
+    }
+    patchBoxes.clear();
+    for(const auto& p:pixels)
+        patchBoxes.push_back({(p.x0-ox)/sc,(p.y0-oy)/sc,(p.x1-p.x0)/sc,(p.y1-p.y0)/sc});
+    patchActive=true;
+    drawSceneDirect(*this,sg,W,H);
+    patchActive=false;
+    patchBoxes.clear();
+    staticTargets=targets;
+    staticHits=cardHits;
+    staticFrameHot=hot;
+    clearPatchPending();
+    return true;
+}
+
+bool App::renderCached(Graphics& g,int w,int h) {
+    const bool animating=motion.active || dealMotion.active;
+    const bool overlay=!toast.empty() || dialog!=None || (debugMode && debugMenu.open);
+    if(animating && overlay) {
+        drawSceneDirect(*this,g,w,h);
+        return false;
+    }
+    if(!animating) {
+        const bool pending=hoverPatchPending || settingsDealPatch || settingsFlipPatch || dragPatchPending;
+        if(staticFrameValid && staticFrameW==w && staticFrameH==h && pending) {
+            if(!patchStaticFrame()) invalidateChromeCache();
+        }
+        if(!staticFrameValid || staticFrameW!=w || staticFrameH!=h) {
+            std::unique_ptr<Bitmap> img(new Bitmap(w,h,PixelFormat32bppPARGB));
+            {
+                Graphics ig(img.get());
+                drawSceneDirect(*this,ig,w,h);
+            }
+            staticFrame=std::move(img);
+            staticFrameW=w;
+            staticFrameH=h;
+            staticFrameValid=true;
+            staticTargets=targets;
+            staticHits=cardHits;
+            chromeFrameValid=false;
+            staticFrameHot=hot;
+            clearPatchPending();
+        }
+        g.DrawImage(staticFrame.get(),0,0);
+        targets=staticTargets;
+        cardHits=staticHits;
+        return true;
+    }
+    if(!chromeFrameValid || chromeFrameW!=w || chromeFrameH!=h) {
+        std::unique_ptr<Bitmap> img(new Bitmap(w,h,PixelFormat32bppPARGB));
+        capturedCards.clear();
+        captureChrome=true;
+        {
+            Graphics ig(img.get());
+            drawSceneDirect(*this,ig,w,h);
+        }
+        captureChrome=false;
+        chromeFrame=std::move(img);
+        chromeCards=capturedCards;
+        chromeTargets=targets;
+        chromeFrameW=w;
+        chromeFrameH=h;
+        chromeFrameValid=true;
+    }
+    g.DrawImage(chromeFrame.get(),0,0);
+    targets=chromeTargets;
+    {
+        CardLayer layer(*this,g,w,h,chromeCards);
+    }
+    return true;
+}
 
 static App* app=nullptr;
 static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
@@ -1436,30 +1863,50 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         info->ptMinTrackSize={840,560};
         return 0;
     }
+    case WM_SIZE:
+        if(app && wp!=SIZE_MINIMIZED) {
+            a.handleResize();
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
+        return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc=BeginPaint(hwnd,&ps);
         RECT r;
         GetClientRect(hwnd,&r);
+        double paintStart=monotonicMs();
         if(r.right && r.bottom) {
-            Bitmap buffer(r.right,r.bottom,PixelFormat32bppPARGB);
-            {
-                Graphics graphics(&buffer);
-                if(a.page==Page::Table) {
-                    View view=a.work.active().game().view();
-                    if(view.tarot.empty()) {
-                        Scene scene(a,graphics,r.right,r.bottom);
-                    } else {
-                        TarotScene scene(a,graphics,r.right,r.bottom);
-                    }
-                } else {
-                    MenuScene scene(a,graphics,r.right,r.bottom);
-                }
+            if(!a.backBuffer || a.backBufferW!=r.right || a.backBufferH!=r.bottom) {
+                a.backBuffer.reset(new Bitmap(r.right,r.bottom,PixelFormat32bppPARGB));
+                a.backBufferW=r.right;
+                a.backBufferH=r.bottom;
             }
-            Graphics target(dc);
-            target.DrawImage(&buffer,0,0);
+            {
+                Graphics graphics(a.backBuffer.get());
+                a.renderCached(graphics,r.right,r.bottom);
+            }
+            a.lastPaintMs=monotonicMs()-paintStart;
+            double presentStart=monotonicMs();
+            // Blit the opaque 32bpp back buffer with GDI. Drawing the whole
+            // bitmap through Graphics(dc).DrawImage costs ~25 ms per frame on
+            // Windows 11 at 1522x938; a direct DIB blit is typically ~1 ms.
+            BitmapData bits={};
+            Rect area(0,0,r.right,r.bottom);
+            if(a.backBuffer->LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&bits)==Ok) {
+                BITMAPINFO bmi={};
+                bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth=r.right;
+                bmi.bmiHeader.biHeight=-r.bottom;
+                bmi.bmiHeader.biPlanes=1;
+                bmi.bmiHeader.biBitCount=32;
+                bmi.bmiHeader.biCompression=BI_RGB;
+                SetDIBitsToDevice(dc,0,0,r.right,r.bottom,0,0,0,r.bottom,bits.Scan0,&bmi,DIB_RGB_COLORS);
+                a.backBuffer->UnlockBits(&bits);
+            }
+            a.lastPresentMs=monotonicMs()-presentStart;
         }
+        else a.lastPresentMs=0;
         EndPaint(hwnd,&ps);
         return 0;
     }
@@ -1477,7 +1924,12 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         int cmd=a.locate(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));
         SetCursor(LoadCursor(nullptr,cmd==None?IDC_ARROW:IDC_HAND));
-        if(cmd!=a.hot) { a.hot=cmd; InvalidateRect(hwnd,nullptr,FALSE); }
+        if(cmd!=a.hot) {
+            int oldHot=a.hot;
+            a.hot=cmd;
+            a.hoverChanged(oldHot,cmd);
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
         return 0;
     }
     case WM_LBUTTONDOWN: {
@@ -1523,6 +1975,7 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(a.page==Page::Table && a.dialog==None) {
             int limit=std::max(0,int(a.work.active().game().log().size())-8);
             a.scroll=std::max(0,std::min(limit,a.scroll+(GET_WHEEL_DELTA_WPARAM(wp)>0?1:-1)));
+            a.invalidateChromeCache();
             InvalidateRect(hwnd,nullptr,FALSE);
         }
         return 0;
@@ -1547,17 +2000,10 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
-        if(wp==2) {
-            bool alive=false;
-            if(a.motion.active) { a.tickMotion(GetTickCount64()); alive = alive || a.motion.active; }
-            if(a.dealMotion.active) { a.tickDeal(GetTickCount64()); alive = alive || a.dealMotion.active; }
-            if(!alive) KillTimer(hwnd,2);
-            InvalidateRect(hwnd,nullptr,FALSE);
-            return 0;
-        }
         if(wp==1) {
             KillTimer(hwnd,1);
             a.toast.clear();
+            a.invalidateChromeCache();
             InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         }
@@ -1566,9 +2012,25 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
-static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
+static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false,bool frameLogging=false) {
     App state;
     state.debugMode=debug;
+    {
+        wchar_t logPath[1024]={};
+        DWORD len=GetEnvironmentVariableW(L"CARDWORKSHOP_FRAMELOG",logPath,1024);
+        if(len==0 || len>=1024) {
+            if(frameLogging) {
+                wchar_t exePath[MAX_PATH]={};
+                GetModuleFileNameW(nullptr,exePath,MAX_PATH);
+                Text exe(exePath);
+                Text dir=exe.substr(0,exe.find_last_of(L"\\/")+1);
+                Text path=dir+L"frame_log.csv";
+                logPath[0]=0;
+                wcsncpy(logPath,path.c_str(),1023);
+            } else logPath[0]=0;
+        }
+        if(logPath[0]) state.openFrameLog(Text(logPath));
+    }
     if(demo) {
         state.work=Workshop(42);
         state.work.select(0);
@@ -1599,11 +2061,103 @@ static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
         (area.left+area.right-w)/2,(area.top+area.bottom-hgt)/2,w,hgt,nullptr,nullptr,h,nullptr);
     if(!hwnd) return 1;
     ShowWindow(hwnd,show);
-    MSG msg={};
-    while(GetMessageW(&msg,nullptr,0,0)>0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    // Animation is driven by the real elapsed time and a steady 60 Hz target.
+    // When DWM composition is available, DwmFlush aligns presentation to the
+    // compositor; otherwise a high-resolution waitable timer paces frames.
+    typedef HRESULT (WINAPI *DwmFlushProc)();
+    typedef HRESULT (WINAPI *DwmCompositionProc)(BOOL*);
+    HMODULE dwmLib=LoadLibraryW(L"dwmapi.dll");
+    DwmFlushProc dwmFlush=nullptr;
+    bool dwmReady=false;
+    if(dwmLib) {
+        dwmFlush=reinterpret_cast<DwmFlushProc>(reinterpret_cast<void*>(GetProcAddress(dwmLib,"DwmFlush")));
+        DwmCompositionProc composition=reinterpret_cast<DwmCompositionProc>(reinterpret_cast<void*>(GetProcAddress(dwmLib,"DwmIsCompositionEnabled")));
+        BOOL enabled=FALSE;
+        if(dwmFlush && composition && SUCCEEDED(composition(&enabled)) && enabled) dwmReady=true;
     }
+    const DWORD kHighResolutionTimer=0x00000002UL;
+    HANDLE frameWait=CreateWaitableTimerExW(nullptr,nullptr,kHighResolutionTimer,TIMER_ALL_ACCESS);
+    auto waitForFrame=[&](double targetMs) {
+        double remaining=targetMs-monotonicMs();
+        if(remaining<=0.25) return;
+        if(frameWait) {
+            LARGE_INTEGER due;
+            due.QuadPart=-LONGLONG(std::ceil(remaining*10000.0));
+            if(SetWaitableTimer(frameWait,&due,0,nullptr,nullptr,FALSE)) {
+                MsgWaitForMultipleObjects(1,&frameWait,FALSE,INFINITE,QS_ALLINPUT);
+                return;
+            }
+        }
+        DWORD ms=DWORD(std::max(1.0,std::ceil(remaining)));
+        MsgWaitForMultipleObjects(0,nullptr,FALSE,ms,QS_ALLINPUT);
+    };
+    const double frameInterval=1000.0/60.0;
+    double nextFrame=monotonicMs();
+    double prevLoopTick=0;
+    bool paused=false,running=true;
+    MSG msg={};
+    while(running) {
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+            if(msg.message==WM_QUIT) { running=false; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if(!running) break;
+        if(!state.animationActive()) {
+            paused=false;
+            WaitMessage();
+            continue;
+        }
+        bool visible=IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        if(!visible) {
+            if(!paused) {
+                paused=true;
+                state.resyncAnimationClock(monotonicMs());
+            }
+            WaitMessage();
+            continue;
+        }
+        double now=monotonicMs();
+        if(paused) {
+            paused=false;
+            state.resyncAnimationClock(now);
+            nextFrame=now;
+        }
+        if(now+0.25<nextFrame) {
+            waitForFrame(nextFrame);
+            continue;
+        }
+        double deadlineLate=now-nextFrame;
+        double tickDt=prevLoopTick>0 ? now-prevLoopTick : 0;
+        prevLoopTick=now;
+        state.tickAnimations(now);
+        double updateStart=monotonicMs();
+        InvalidateRect(hwnd,nullptr,FALSE);
+        UpdateWindow(hwnd);
+        double updateEnd=monotonicMs();
+        double flushStart=monotonicMs();
+        if(dwmFlush && dwmReady && state.animationActive()) {
+            if(FAILED(dwmFlush())) dwmReady=false;
+        }
+        double flushEnd=monotonicMs();
+        // When DWM composition is available, DwmFlush returns at the next
+        // composition/vblank, so the flush-end timestamp is the closest
+        // user-space approximation of when the frame actually becomes visible.
+        double gap=state.lastPresentedMs>0 ? flushEnd-state.lastPresentedMs : 0;
+        state.lastPresentedMs=flushEnd;
+        RECT cr;
+        GetClientRect(hwnd,&cr);
+        state.writeFrameLog(now,tickDt,updateEnd-updateStart,state.lastPaintMs,state.lastPresentMs,
+                            flushEnd-flushStart,deadlineLate,gap,cr.right,cr.bottom);
+        double after=monotonicMs();
+        nextFrame+=frameInterval;
+        if(nextFrame<after) nextFrame=after;
+    }
+    state.flushSettings();
+    state.closeFrameLog();
+    if(frameWait) CloseHandle(frameWait);
+    if(dwmLib) FreeLibrary(dwmLib);
+    app=nullptr;
     return 0;
 }
 }
@@ -1615,7 +2169,8 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR args,int show) {
     ui::Text command(args);
     bool demo=command.find(L"--demo")!=ui::Text::npos;
     bool debug=command.find(L"--debug")!=ui::Text::npos;
-    int result=ui::launch(h,show,demo,debug);
+    bool frameLogging=command.find(L"--frame-log")!=ui::Text::npos;
+    int result=ui::launch(h,show,demo,debug,frameLogging);
     Gdiplus::GdiplusShutdown(token);
     return result;
 }

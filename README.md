@@ -29,12 +29,13 @@
 ## 测试与演示
 
 - `.\test.bat` 检查规则、读档和界面，详见[测试记录](docs/TESTS.md)。
+- `.\perf.bat` 可重跑渲染性能基准（静态/动画帧、悬停、滑块与调试拖拽），优化前后数据见[性能记录](docs/PERF.md)。
 - `.\CardWorkshop.exe --demo` 以固定起手牌进入 21 点，使用独立存档 `workshop.sav.demo`。
 - `.\debug.bat` 可拖动、翻转和旋转卡牌，详见[动画设置与调试](docs/CONTROLS.md)。
 
 ## 补充材料
 
-[项目分工](docs/SOURCES.md) · [演讲 PPT](docs/Demo.pptx)
+[项目分工](docs/SOURCES.md) · [演讲 PPT](docs/Demo.pptx) · [牌堆与检索规则](docs/DECK.md)
 
 
 
@@ -94,4 +95,3 @@ classDiagram
     Stage <|-- Scene
     Stage <|-- TarotScene
 ```
-

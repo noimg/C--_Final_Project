@@ -3,6 +3,8 @@
 #include <gdiplus.h>
 #include <cmath>
 #include <algorithm>
+#include <map>
+#include <memory>
 #include "table.h"
 
 namespace ui {
@@ -47,12 +49,41 @@ inline bool cardContains(const CardPose& pose,CardKind kind,float x,float y) {
         && std::fabs(ly)<=h*.5f*pose.scale;
 }
 
+struct CardArtCache {
+    std::map<int,std::unique_ptr<Bitmap>> sprites;
+};
+
 class Paint {
 protected:
     Graphics& g;
-    explicit Paint(Graphics& target) : g(target) {
+    CardArtCache* spriteCache;
+    explicit Paint(Graphics& target,CardArtCache* cache=nullptr) : g(target),spriteCache(cache) {
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    }
+    Bitmap* cardSprite(const CardVisual& visual) {
+        if(!spriteCache) return nullptr;
+        const bool poker=visual.kind==CardKind::Poker;
+        const bool showFace=visual.faceUp && visual.id>=0;
+        const int key=(poker?0:1000)+(showFace?1+visual.id:0);
+        auto found=spriteCache->sprites.find(key);
+        if(found!=spriteCache->sprites.end()) return found->second.get();
+        const int w=poker?106:250,h=poker?148:430;
+        std::unique_ptr<Bitmap> sprite(new Bitmap(w*2,h*2,PixelFormat32bppPARGB));
+        Graphics sg(sprite.get());
+        Paint painter(sg,nullptr);
+        sg.ScaleTransform(2.f,2.f);
+        if(poker) {
+            painter.rect({0,0,106,148},paper,9,0xffdedaca,1);
+            if(showFace) painter.pokerFace(PokerCard(visual.id));
+            else painter.pokerBack();
+        } else {
+            if(showFace) painter.tarotFace(TarotCard(visual.id));
+            else painter.tarotBack();
+        }
+        Bitmap* result=sprite.get();
+        spriteCache->sprites.emplace(key,std::move(sprite));
+        return result;
     }
     void rect(Box b,Ink fill,float r=0,Ink stroke=0,float pen=1) {
         GraphicsPath p;
@@ -559,37 +590,62 @@ protected:
         g.RotateTransform(pose.rotation);
         float squash=std::max(.001f,std::fabs(pose.squashX));
         g.ScaleTransform(pose.scale*boom*squash,pose.scale*boom);
+        Bitmap* sprite=spriteCache?cardSprite(visual):nullptr;
+        const bool showFace=visual.faceUp && visual.id>=0;
         if(visual.kind==CardKind::Poker) {
             g.TranslateTransform(-53,-74);
             for(float a:{1.f,3.f,5.f}) {
                 float s=a*(1.f+.28f*lift);
                 rect({-s,s,106+s*2,149+s},0x2002060a,10+s);
             }
-            rect({0,0,106,148},paper,9,pose.hot?gold:0xffdedaca,pose.hot?4:1);
-            bool showFace=visual.faceUp && visual.id>=0;
-            if(showFace && visual.reversed) {
-                g.TranslateTransform(53,74);
-                g.RotateTransform(180);
-                g.TranslateTransform(-53,-74);
+            if(sprite) {
+                if(showFace && visual.reversed) {
+                    g.TranslateTransform(53,74);
+                    g.RotateTransform(180);
+                    g.TranslateTransform(-53,-74);
+                }
+                g.DrawImage(sprite,RectF(0,0,106,148),0,0,212,296,UnitPixel);
+                if(pose.hot) rect({0,0,106,148},0,9,gold,4);
+                cardLight(0,0,106,148,9,lift,pose.sheen);
+                if(pose.muted) rect({0,0,106,148},0x93062421,9);
+            } else {
+                rect({0,0,106,148},paper,9,pose.hot?gold:0xffdedaca,pose.hot?4:1);
+                if(showFace && visual.reversed) {
+                    g.TranslateTransform(53,74);
+                    g.RotateTransform(180);
+                    g.TranslateTransform(-53,-74);
+                }
+                if(showFace) pokerFace(PokerCard(visual.id)); else pokerBack();
+                cardLight(0,0,106,148,9,lift,pose.sheen);
+                if(pose.muted) rect({0,0,106,148},0x93062421,9);
             }
-            if(showFace) pokerFace(PokerCard(visual.id)); else pokerBack();
-            cardLight(0,0,106,148,9,lift,pose.sheen);
-            if(pose.muted) rect({0,0,106,148},0x93062421,9);
         } else {
             g.TranslateTransform(-125,-215);
             for(float a:{2.f,5.f,8.f}) {
                 float s=a*(1.f+.22f*lift);
                 rect({1.5f-s,1.5f-s,247+s*2,427+s*2},0x2002060a,18+s);
             }
-            if(visual.faceUp && visual.reversed) {
-                g.TranslateTransform(125,215);
-                g.RotateTransform(180);
-                g.TranslateTransform(-125,-215);
+            if(sprite) {
+                if(showFace && visual.reversed) {
+                    g.TranslateTransform(125,215);
+                    g.RotateTransform(180);
+                    g.TranslateTransform(-125,-215);
+                }
+                g.DrawImage(sprite,RectF(0,0,250,430),0,0,500,860,UnitPixel);
+                cardLight(1.5f,1.5f,247,427,15,lift,pose.sheen);
+                if(pose.hot) rect({1.5f,1.5f,247,427},0,15,tarotGold,3.2f);
+                if(pose.muted) rect({1.5f,1.5f,247,427},0x93062421,15);
+            } else {
+                if(showFace && visual.reversed) {
+                    g.TranslateTransform(125,215);
+                    g.RotateTransform(180);
+                    g.TranslateTransform(-125,-215);
+                }
+                if(visual.faceUp) tarotFace(TarotCard(visual.id)); else tarotBack();
+                cardLight(1.5f,1.5f,247,427,15,lift,pose.sheen);
+                if(pose.hot) rect({1.5f,1.5f,247,427},0,15,tarotGold,3.2f);
+                if(pose.muted) rect({1.5f,1.5f,247,427},0x93062421,15);
             }
-            if(visual.faceUp) tarotFace(TarotCard(visual.id)); else tarotBack();
-            cardLight(1.5f,1.5f,247,427,15,lift,pose.sheen);
-            if(pose.hot) rect({1.5f,1.5f,247,427},0,15,tarotGold,3.2f);
-            if(pose.muted) rect({1.5f,1.5f,247,427},0x93062421,15);
         }
         g.Restore(state);
         float edge=std::max(0.f,std::min(1.f,(.22f-squash)/.18f));
