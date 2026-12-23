@@ -1,6 +1,6 @@
 # 测试记录
 
-2026-12-23，Windows x64，MinGW-w64 g++ 16.1.0，C++11。在项目根目录执行 `.\test.bat`，返回码为 0。模型 17 项和界面 1 项检查均通过。脚本还会生成塔罗牌面预览并检查牌组大小、星星牌的元数据和编号边界。用例 10 在第二个进程中执行。
+2026-12-23，Windows x64，MinGW-w64 g++ 16.1.0，C++11。在项目根目录执行 `.\test.bat`，返回码为 0。模型 18 项和界面 1 项检查均通过。脚本还会生成塔罗牌面预览并检查牌组大小、星星牌的元数据和编号边界。用例 10 在第二个进程中执行。
 
 |编号|起始状态|输入|预期结果|实际结果|结论|
 |---|---|---|---|---|---|
@@ -53,3 +53,16 @@
   - 未找到：不取牌；`consumeActionOnMiss` / `shuffleOnSearchMiss` 的开关分支分别验证（消耗行动+洗牌 与 不消耗+不洗牌）；
   - `Deck<TarotCard>` 同样可用；现有三款游戏的默认种子发牌/战绩用例全部保持通过（默认规则与牌序不变）。
 - `build.bat`、`test.bat` 通过（模型 17 项 + 界面 1 项）。API 与规则说明见新增的 `docs/DECK.md`。
+
+### 调试隐藏扑克牌翻牌（功能改进，非 Issue）
+
+- `Game::debugView()` 默认为 `view()`；`PokerGame::debugHands()` 只把被 `top` 遮蔽的位置填入真实牌号到 `View::debugTopIds`，普通 `view()` 仍保持 `-1` 且 `debugTopIds` 为空。`Blackjack` 与 `Trump` 覆盖 `debugView()`，`TarotGame` 沿用默认值。
+- GUI 只在 `debugMode` 下使用 `debugView()`；`Scene::hand()` 对真实暗牌以 `faceUp=false` 开始绘制，仍显示牌背，右键菜单 `canFlip` 可用。调试翻转沿用 `debugOverrides` 与翻牌动画，不改 `Game` 状态、规则或存档。
+- `tests/check.cpp` 新增第 19 项：
+  - 21 点：普通视图庄家暗牌仍为 `-1`、`debugTopIds` 为空；调试视图的 `top` 不变，第二张在 `debugTopIds[1]` 给出真实牌号；`Stand` 后普通视图公开的牌号等于该调试牌号；`debugView()` 不改变 `Session::encode()`；
+  - 王牌争夺：电脑 8 张暗牌在普通视图为 `-1`，调试视图给出 8 个互不重复、且不与玩家手牌重复的真实牌号；公开后调试字段归 `-1`；
+  - 塔罗：`debugView()` 与普通视图一致（暗牌本来携带真实牌号），不影响塔罗调试翻牌。
+- `tests/visual.cpp` 新增界面回归：
+  - 21 点调试：暗牌初始 `cardHits` 为真实牌号且 `faceUp=false`；右键菜单 `canFlip=true`；执行 `DebugFlip` 动画后 `faceUp=true` 且牌号不变；再次 Flip 回到牌背；普通 `view().top[1]==-1`，`Session::encode()` 前后相同；
+  - 王牌争夺调试：电脑 8 张暗牌全部可被识别为带真实牌号的背面；翻开其中一张后仅该张 `faceUp=true`，其余 7 张仍为背面，普通视图和编码不变；
+  - 无真实牌号的装饰牌背仍显示不可翻；新增截图 `build/debug-hidden-blackjack-{before,flipped,menu}.png`、`build/debug-hidden-trump-{before,flipped,menu}.png` 等。

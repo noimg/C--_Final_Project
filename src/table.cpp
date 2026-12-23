@@ -70,6 +70,13 @@ View PokerGame::hands(bool conceal, bool showFirst) const {
     for(const PokerCard& c:player) v.bottom.push_back(c.id());
     return v;
 }
+View PokerGame::debugHands(const View& base) const {
+    View v=base;
+    v.debugTopIds.assign(v.top.size(),-1);
+    for(size_t i=0;i<v.top.size() && i<cpu.size();++i)
+        if(v.top[i]<0) v.debugTopIds[i]=cpu[i].id();
+    return v;
+}
 Session::Session(size_t i,uint32_t seed)
     : index_(i),seed_(seed),mode_(0),current(rules().create(seed_,mode_)) {}
 Stats Session::stats() const {

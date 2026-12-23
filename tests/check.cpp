@@ -10,7 +10,8 @@ static void check(bool ok,const char* test) {
 }
 static bool sameView(const View& a,const View& b) {
     if(a.tarot.size()!=b.tarot.size() || a.buttons.size()!=b.buttons.size() ||
-       a.top!=b.top || a.bottom!=b.bottom || a.canPlay!=b.canPlay) return false;
+       a.top!=b.top || a.bottom!=b.bottom || a.canPlay!=b.canPlay ||
+       a.debugTopIds!=b.debugTopIds) return false;
     for(size_t i=0;i<a.tarot.size();++i)
         if(a.tarot[i].card!=b.tarot[i].card || a.tarot[i].faceUp!=b.tarot[i].faceUp ||
            a.tarot[i].reversed!=b.tarot[i].reversed) return false;
@@ -769,5 +770,63 @@ int main(int argc,char** argv) {
                 bj0.game().view().bottom.size()==2 && tr0.game().view().bottom.size()==8 &&
                 !bj0.game().view().awaitingDeal && !tr0.game().view().awaitingDeal;
         check(ok,"18 Deck draw/shuffle/peek/find/snapshots/flip and optional search rules");
+    }
+
+    // 19: Debug views expose identities behind masked poker slots without
+    // changing the normal view, game state, logs or save encoding.
+    {
+        bool ok=true;
+        Session bj(0,42);
+        bool started=bj.act(StartDeal);
+        ok=ok && started;
+        View normal=bj.game().view();
+        std::string before=bj.encode();
+        View debug=bj.game().debugView();
+        ok=ok && normal.top.size()==2 && normal.top[0]>=0 && normal.top[1]==-1 &&
+                normal.bottom.size()==2 && normal.debugTopIds.empty();
+        ok=ok && bj.encode()==before && sameView(normal,bj.game().view());
+        ok=ok && debug.top==normal.top && debug.bottom==normal.bottom &&
+                debug.bottom==normal.bottom && debug.debugTopIds.size()==2 &&
+                debug.debugTopIds[0]==-1 && debug.debugTopIds[1]>=0 &&
+                debug.debugTopIds[1]<52 && debug.debugTopIds[1]!=debug.top[0];
+        int hidden=debug.debugTopIds.size()>1 ? debug.debugTopIds[1] : -1;
+        View again=bj.game().debugView();
+        ok=ok && again.debugTopIds==debug.debugTopIds && bj.encode()==before;
+        bool stood=bj.act(Stand);
+        View revealed=bj.game().view();
+        ok=ok && stood && revealed.top.size()>=2 &&
+                revealed.top[1]==hidden && revealed.debugTopIds.empty();
+        View revealedDebug=bj.game().debugView();
+        ok=ok && revealedDebug.debugTopIds.size()==revealed.top.size();
+        for(int id:revealedDebug.debugTopIds) ok=ok && id==-1;
+
+        Session tr(1,42);
+        bool trumpStarted=tr.act(StartDeal);
+        ok=ok && trumpStarted;
+        View tn=tr.game().view(), td=tr.game().debugView();
+        std::string tb=tr.encode();
+        ok=ok && tn.top.size()==8 && tn.bottom.size()==8 && tn.debugTopIds.empty();
+        ok=ok && td.top==tn.top && td.bottom==tn.bottom &&
+                td.debugTopIds.size()==8 && tr.encode()==tb;
+        std::set<int> hiddenIds;
+        size_t pairs=std::min(tn.top.size(),td.debugTopIds.size());
+        for(size_t i=0;i<pairs;i++) {
+            ok=ok && tn.top[i]==-1 && td.top[i]==-1 &&
+                    td.debugTopIds[i]>=0 && td.debugTopIds[i]<52;
+            hiddenIds.insert(td.debugTopIds[i]);
+            for(int b:tn.bottom) ok=ok && td.debugTopIds[i]!=b;
+        }
+        ok=ok && pairs==8 && hiddenIds.size()==8 && tr.game().view().debugTopIds.empty();
+
+        Session tar(2,42);
+        bool tarotDrawn=tar.act(TarotDraw);
+        ok=ok && tarotDrawn;
+        View tv=tar.game().view(), tdv=tar.game().debugView();
+        ok=ok && tdv.tarot.size()==1 && tv.tarot.size()==1 &&
+                tdv.tarot[0].card>=0 && tdv.debugTopIds.empty() &&
+                tdv.tarot[0].card==tv.tarot[0].card &&
+                tdv.tarot[0].faceUp==tv.tarot[0].faceUp &&
+                tdv.tarot[0].reversed==tv.tarot[0].reversed;
+        check(ok,"19 Debug view reveals hidden poker ids; normal view and saves stay masked");
     }
 }

@@ -698,6 +698,131 @@ int main() {
         assert(sameBitmap(db2,db3));
     }
     {
+        // Debug mode can flip real hidden poker cards while normal views and
+        // save/replay state stay masked.
+        App b;
+        b.work=Workshop(42);
+        b.page=Page::Table;
+        b.debugMode=true;
+        render(b,L"debug-hidden-blackjack-wait.png");
+        click(b,StartDeal);
+        finishDeal(b);
+        View normal=b.work.active().game().view();
+        View debug=b.work.active().game().debugView();
+        assert(normal.top.size()==2 && normal.top[1]==-1 && normal.debugTopIds.empty());
+        assert(debug.top.size()==2 && debug.debugTopIds.size()==2);
+        assert(debug.debugTopIds[0]==-1 && debug.debugTopIds[1]>=0);
+        const std::string saved=b.work.active().encode();
+        const int hiddenId=debug.debugTopIds[1];
+        render(b,L"debug-hidden-blackjack-before.png");
+        int hiddenIndex=-1;
+        CardPose hiddenPose{};
+        int hiddenCount=0;
+        for(const auto& h:b.cardHits) if(h.visual.id==hiddenId) {
+            ++hiddenCount;
+            hiddenIndex=h.index;
+            hiddenPose=h.pose;
+            assert(h.visual.kind==CardKind::Poker && !h.visual.faceUp);
+        }
+        assert(hiddenCount==1 && hiddenIndex>=0);
+        assert(rightClickLogical(b,hiddenPose.cx,hiddenPose.cy));
+        assert(b.debugMenu.open && b.debugMenu.index==hiddenIndex && b.debugMenu.canFlip);
+        render(b,L"debug-hidden-blackjack-menu.png");
+        click(b,DebugFlip);
+        assert(b.motion.active && b.motion.type==CardMotion::Flip && b.motion.index==hiddenIndex);
+        b.advanceMotion(b.motion.duration);
+        assert(!b.motion.active);
+        render(b,L"debug-hidden-blackjack-flipped.png");
+        bool revealed=false;
+        for(const auto& h:b.cardHits) if(h.index==hiddenIndex) {
+            revealed=true;
+            assert(h.visual.kind==CardKind::Poker && h.visual.id==hiddenId && h.visual.faceUp);
+        }
+        assert(revealed);
+        assert(b.work.active().game().view().top[1]==-1);
+        assert(b.work.active().game().view().debugTopIds.empty());
+        assert(b.work.active().encode()==saved);
+        CardPose flippedPose{};
+        for(const auto& h:b.cardHits) if(h.index==hiddenIndex) flippedPose=h.pose;
+        assert(rightClickLogical(b,flippedPose.cx,flippedPose.cy));
+        assert(b.debugMenu.open && b.debugMenu.canFlip);
+        render(b,L"debug-hidden-blackjack-menu.png");
+        click(b,DebugFlip);
+        assert(b.motion.active);
+        b.advanceMotion(b.motion.duration);
+        render(b,L"debug-hidden-blackjack.png");
+        bool folded=false;
+        for(const auto& h:b.cardHits) if(h.index==hiddenIndex) {
+            folded=true;
+            assert(h.visual.id==hiddenId && !h.visual.faceUp);
+        }
+        assert(folded && b.work.active().encode()==saved);
+        // Cards that have no real identity (only decorative backs) stay
+        // unflippable; the old guard must still reject them.
+        const CardHit* back=nullptr;
+        for(const auto& h:b.cardHits)
+            if(h.visual.kind==CardKind::Poker && h.visual.id<0) { back=&h; break; }
+        assert(back!=nullptr);
+        CardPose backPose=back->pose;
+        assert(rightClickLogical(b,backPose.cx,backPose.cy));
+        assert(b.debugMenu.open && !b.debugMenu.canFlip);
+        b.run(nullptr,None);
+        assert(!b.debugMenu.open);
+        assert(b.work.active().game().view().top[1]==-1);
+
+        App t;
+        t.work=Workshop(42);
+        t.page=Page::Table;
+        t.debugMode=true;
+        assert(t.work.select(1));
+        render(t,L"debug-hidden-trump-wait.png");
+        click(t,StartDeal);
+        finishDeal(t);
+        View tnormal=t.work.active().game().view();
+        View tdebug=t.work.active().game().debugView();
+        assert(tnormal.top.size()==8 && tdebug.debugTopIds.size()==8);
+        for(size_t i=0;i<8;i++) assert(tnormal.top[i]==-1 && tdebug.debugTopIds[i]>=0);
+        const std::string tSaved=t.work.active().encode();
+        render(t,L"debug-hidden-trump-before.png");
+        int cpuIndex=-1, cpuFound=0;
+        CardPose cpuPose{};
+        for(const auto& h:t.cardHits) {
+            int id=h.visual.id;
+            for(int hidden:tdebug.debugTopIds) if(id==hidden) {
+                ++cpuFound;
+                assert(h.visual.kind==CardKind::Poker && !h.visual.faceUp);
+                if(cpuIndex<0) { cpuIndex=h.index; cpuPose=h.pose; }
+            }
+        }
+        assert(cpuFound==8 && cpuIndex>=0);
+        int chosenId=-1;
+        for(const auto& h:t.cardHits) if(h.index==cpuIndex) chosenId=h.visual.id;
+        assert(chosenId>=0 && rightClickLogical(t,cpuPose.cx,cpuPose.cy));
+        assert(t.debugMenu.open && t.debugMenu.index==cpuIndex && t.debugMenu.canFlip);
+        render(t,L"debug-hidden-trump-menu.png");
+        click(t,DebugFlip);
+        assert(t.motion.active && t.motion.type==CardMotion::Flip && t.motion.index==cpuIndex);
+        t.advanceMotion(t.motion.duration);
+        assert(!t.motion.active);
+        render(t,L"debug-hidden-trump-flipped.png");
+        int up=0, stillHidden=0;
+        for(const auto& h:t.cardHits) {
+            if(h.visual.id==chosenId) {
+                assert(h.index==cpuIndex && h.visual.faceUp);
+                ++up;
+            }
+            for(int hidden:tdebug.debugTopIds)
+                if(h.visual.id==hidden && h.index!=cpuIndex) {
+                    assert(!h.visual.faceUp);
+                    ++stillHidden;
+                }
+        }
+        assert(up==1 && stillHidden==7);
+        assert(t.work.active().game().view().top==tnormal.top);
+        assert(t.work.active().game().view().debugTopIds.empty());
+        assert(t.work.active().encode()==tSaved);
+    }
+    {
         App s;
         s.page=Page::Main;
         render(s,L"menu.png");

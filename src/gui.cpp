@@ -1077,8 +1077,8 @@ class Scene : public Stage {
     Session& session;
     View v;
     static constexpr int center=457;
-    void poker(float cx,float topY,float scale,int id,bool muted=false,bool hot=false,int dealOrder=-1) {
-        sceneCard(CardVisual{CardKind::Poker,id,id>=0,false},
+    void poker(float cx,float topY,float scale,int id,bool muted=false,bool hot=false,int dealOrder=-1,bool faceUp=true) {
+        sceneCard(CardVisual{CardKind::Poker,id,id>=0 && faceUp,false},
                   CardPose{cx,topY+148*scale/2,scale,hot,muted},dealOrder);
     }
     void side() {
@@ -1122,7 +1122,7 @@ class Scene : public Stage {
         rect({center-2.f,y-14,80,28},0x5a051f1d,14,0x43bfdec6);
         label(center+38,y,score,15,gold,true);
     }
-    void hand(const std::vector<int>& h,bool user) {
+    void hand(const std::vector<int>& h,bool user,const std::vector<int>* debugIds=nullptr) {
         if(h.empty()) return;
         float scale=v.trump>=0?.86f:1.f;
         float step=std::min(120*scale,(836.f-106*scale)/std::max(1,int(h.size())-1));
@@ -1140,7 +1140,15 @@ class Scene : public Stage {
                 muted=!v.canPlay[i];
                 if(!muted && target({x-53*scale,y-6,106*scale,148*scale+6},h[i])) y-=6;
             }
-            poker(x,y,scale,h[i],muted,user && a.hot==h[i] && a.hot>=0,order);
+            int id=h[i];
+            bool faceUp=id>=0;
+            if(!user && a.debugMode && debugIds && i<debugIds->size() && (*debugIds)[i]>=0) {
+                // Debug view supplies the real card behind a concealed slot,
+                // but it still starts face-down until the tester flips it.
+                id=(*debugIds)[i];
+                faceUp=false;
+            }
+            poker(x,y,scale,id,muted,user && a.hot==h[i] && a.hot>=0,order,faceUp);
         }
     }
     void middle() {
@@ -1171,7 +1179,8 @@ class Scene : public Stage {
     }
 public:
     Scene(App& app,Graphics& graphics,int w,int h)
-        : Stage(app,graphics),session(app.work.active()),v(session.game().view()) {
+        : Stage(app,graphics),session(app.work.active()),
+          v(app.debugMode ? session.game().debugView() : session.game().view()) {
         a.targets.clear();
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
@@ -1200,7 +1209,7 @@ public:
             }
         } else {
             caption(114,v.opponent,v.topScore,false);
-            hand(v.top,false);
+            hand(v.top,false,&v.debugTopIds);
             middle();
             caption(v.trump<0?419:428,L"你",v.bottomScore,true);
             hand(v.bottom,true);
@@ -1236,7 +1245,8 @@ class TarotScene : public Stage {
     View v;
 public:
     TarotScene(App& app,Graphics& graphics,int w,int h)
-        : Stage(app,graphics),session(app.work.active()),v(session.game().view()) {
+        : Stage(app,graphics),session(app.work.active()),
+          v(app.debugMode ? session.game().debugView() : session.game().view()) {
         a.targets.clear();
         a.scale=std::min(w/1200.f,h/740.f);
         a.dx=(w-1200*a.scale)/2;
@@ -1707,7 +1717,8 @@ public:
 
 static void drawSceneDirect(App& a,Graphics& g,int w,int h) {
     if(a.page==Page::Table) {
-        View view=a.work.active().game().view();
+        const Game& game=a.work.active().game();
+        View view=a.debugMode ? game.debugView() : game.view();
         if(view.tarot.empty()) {
             Scene scene(a,g,w,h);
         } else {

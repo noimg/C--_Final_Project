@@ -81,6 +81,7 @@ public:
         if(open) v.buttons={{Hit,L"要牌"},{Stand,L"停牌"}};
         return v;
     }
+    View debugView() const override { return debugHands(view()); }
 };
 
 bool beats(PokerCard reply,PokerCard lead,int trump) {
@@ -196,6 +197,7 @@ public:
         }
         return v;
     }
+    View debugView() const override { return debugHands(view()); }
 };
 
 class TarotGame : public Game {

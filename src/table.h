@@ -217,6 +217,10 @@ struct TarotPlacementView {
 struct View {
     Text opponent, topScore, bottomScore, banner, hint, stock, status;
     std::vector<int> top, bottom;
+    // Only Game::debugView() fills this. Aligned with top: for each position
+    // that top hides behind -1, this carries the real card id; public or
+    // already revealed slots stay -1. Normal view() never populates it.
+    std::vector<int> debugTopIds;
     std::vector<bool> canPlay;
     std::vector<Action> buttons;
     std::vector<TarotPlacementView> tarot;
@@ -233,6 +237,9 @@ public:
     virtual ~Game() {}
     virtual bool act(int code) = 0;
     virtual View view() const = 0;
+    // Debug-only inspection view. Normal rules, saves and UI must keep using
+    // view(); this may expose identities that view() deliberately masks.
+    virtual View debugView() const { return view(); }
     Outcome result() const { return outcome; }
     const std::vector<Text>& log() const { return events; }
 };
@@ -244,6 +251,7 @@ protected:
     PokerHand player, cpu;
     explicit PokerGame(uint32_t seed) : deck(PokerCard::standardPack(),seed) {}
     View hands(bool conceal, bool showFirst) const;
+    View debugHands(const View& base) const;
 };
 using Factory = std::unique_ptr<Game>(*)(uint32_t,int);
 struct Rules {
