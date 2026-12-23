@@ -65,6 +65,7 @@ static void click(App& a,int cmd) {
         a.run(nullptr,cmd);
         return;
     }
+    std::fprintf(stderr,"click target not found: %d\n",cmd);
     assert(false && "click target not found");
 }
 static bool rightClickLogical(App& a,float x,float y) {
@@ -409,6 +410,98 @@ int main() {
         click(z,DebugLayerUp);
         render(z,L"debug-dragged.png");
         assert(z.debugOrder[2]==1 && z.cardHits.back().index==1);
+    }
+    {
+        // Dropping a dragged card onto another card inserts it directly above
+        // that target (adjacent in debugOrder), not at the global top.
+        App z;
+        z.work=Workshop(42);
+        z.page=Page::Table;
+        z.debugMode=true;
+        assert(z.work.select(2));
+        assert(z.work.active().deal(42,1));
+        z.run(nullptr,TarotDraw);
+        finishDeal(z);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder.size()==3 && z.debugOrder[0]==0 && z.debugOrder[1]==1 && z.debugOrder[2]==2);
+        assert(z.debugPointerDown(int(z.dx+540*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugDrag.index==2);
+        assert(z.debugPointerMove(int(z.dx+160*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugDrag.dragging);
+        assert(z.debugOrder[0]==0 && z.debugOrder[1]==1 && z.debugOrder[2]==2);
+        render(z,L"debug-insert-drag.png");
+        assert(z.cardHits.back().index==2);
+        z.debugPointerUp(nullptr);
+        assert(!z.debugDrag.dragging);
+        assert(z.debugOrder[0]==0 && z.debugOrder[1]==2 && z.debugOrder[2]==1);
+        render(z,L"debug-insert-drop.png");
+        assert(z.cardHits[0].index==0 && z.cardHits[1].index==2 && z.cardHits[2].index==1);
+        for(const auto& h:z.cardHits) if(h.index==2) assert(std::fabs(h.pose.cx-160.f)<.01f);
+
+        // One "lower one layer" now puts the dragged card directly below the
+        // target card; the two are adjacent in the new order.
+        assert(rightClickLogical(z,160.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==2);
+        render(z,L"debug-menu.png");
+        click(z,DebugLayerDown);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder[0]==2 && z.debugOrder[1]==0 && z.debugOrder[2]==1);
+        assert(z.cardHits[0].index==2 && z.cardHits[1].index==0 && z.cardHits[2].index==1);
+
+        // Explicit top / bottom commands.
+        assert(rightClickLogical(z,160.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==0);
+        render(z,L"debug-menu.png");
+        click(z,DebugBringTop);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder[0]==2 && z.debugOrder[1]==1 && z.debugOrder[2]==0);
+        assert(z.cardHits.back().index==0);
+        assert(rightClickLogical(z,160.f,380.f));
+        assert(z.debugMenu.open && z.debugMenu.index==0);
+        render(z,L"debug-menu.png");
+        click(z,DebugSendBottom);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugOrder[0]==0 && z.debugOrder[1]==2 && z.debugOrder[2]==1);
+        assert(z.cardHits.front().index==0);
+    }
+    {
+        // Dropping on empty table still brings the dragged card to the top;
+        // cancelling a drag leaves debugOrder untouched.
+        App z;
+        z.work=Workshop(42);
+        z.page=Page::Table;
+        z.debugMode=true;
+        assert(z.work.select(2));
+        assert(z.work.active().deal(42,1));
+        z.run(nullptr,TarotDraw);
+        finishDeal(z);
+        render(z,L"tarot3-drawn.png");
+        assert(z.debugPointerDown(int(z.dx+160*z.scale),int(z.dy+380*z.scale)));
+        assert(z.debugPointerMove(int(z.dx+850*z.scale),int(z.dy+300*z.scale)));
+        assert(z.debugDrag.dragging);
+        z.debugPointerUp(nullptr);
+        assert(z.debugOrder[0]==1 && z.debugOrder[1]==2 && z.debugOrder[2]==0);
+        render(z,L"debug-insert-drop.png");
+        assert(z.cardHits.back().index==0);
+        assert(std::fabs(z.cardHits.back().pose.cx-850.f)<.01f);
+
+        App z2;
+        z2.work=Workshop(42);
+        z2.page=Page::Table;
+        z2.debugMode=true;
+        assert(z2.work.select(2));
+        assert(z2.work.active().deal(42,1));
+        z2.run(nullptr,TarotDraw);
+        finishDeal(z2);
+        render(z2,L"tarot3-drawn.png");
+        assert(z2.debugPointerDown(int(z2.dx+350*z2.scale),int(z2.dy+380*z2.scale)));
+        assert(z2.debugPointerMove(int(z2.dx+850*z2.scale),int(z2.dy+300*z2.scale)));
+        assert(z2.debugDrag.dragging);
+        z2.debugCancelDrag();
+        assert(!z2.debugDrag.dragging && !z2.staticFrameValid);
+        render(z2,L"tarot3-drawn.png");
+        assert(z2.debugOrder[0]==0 && z2.debugOrder[1]==1 && z2.debugOrder[2]==2);
+        for(const auto& h:z2.cardHits) if(h.index==1) assert(std::fabs(h.pose.cx-350.f)<.01f);
     }
     {
         App c;

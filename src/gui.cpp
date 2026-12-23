@@ -21,7 +21,7 @@ enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
     OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,
     SwitchOne=410,SwitchThree=411,TarotFocus=420,OpenSettings=430,ToggleReduceMotion=431,ResetSettings=432,
-    DebugLayerUp=440,DebugLayerDown=441
+    DebugLayerUp=440,DebugLayerDown=441,DebugBringTop=442,DebugSendBottom=443
 };
 enum class Page { Main,Select,History,Table,Settings };
 struct Target { Box box; int cmd; };
@@ -51,7 +51,8 @@ struct DebugMenuState { bool open=false; int index=-1; float x=0,y=0; bool canFl
 struct DebugDrag {
     bool pressed=false,dragging=false;
     int index=-1,pendingCommand=None;
-    float startLX=0,startLY=0,grabX=0,grabY=0,baseCx=0,baseCy=0,halfW=0,halfH=0;
+    float startLX=0,startLY=0,lastLX=0,lastLY=0,grabX=0,grabY=0,baseCx=0,baseCy=0,halfW=0,halfH=0;
+    float oldDx=0,oldDy=0;
 };
 static std::string trimSetting(const std::string& s) {
     size_t a=0,b=s.size();
@@ -510,17 +511,36 @@ struct App {
         if(it!=debugOrder.end()) debugOrder.erase(it);
         debugOrder.push_back(index);
     }
+    void debugSendToBottom(int index) {
+        debugEnsureOrder();
+        auto it=std::find(debugOrder.begin(),debugOrder.end(),index);
+        if(it!=debugOrder.end()) debugOrder.erase(it);
+        debugOrder.insert(debugOrder.begin(),index);
+    }
+    void debugInsertAbove(int index,int target) {
+        debugEnsureOrder();
+        auto it=std::find(debugOrder.begin(),debugOrder.end(),index);
+        if(it==debugOrder.end()) return;
+        debugOrder.erase(it);
+        if(target<0) { debugOrder.push_back(index); return; }
+        auto t=std::find(debugOrder.begin(),debugOrder.end(),target);
+        if(t==debugOrder.end()) debugOrder.push_back(index);
+        else debugOrder.insert(t+1,index);
+    }
     void debugAction(HWND hwnd,int cmd) {
         (void)hwnd;
         debugMenu.open=false;
         if(!debugMode || motion.active || dealMotion.active) return;
         if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW &&
-           cmd!=DebugLayerUp && cmd!=DebugLayerDown) return;
+           cmd!=DebugLayerUp && cmd!=DebugLayerDown &&
+           cmd!=DebugBringTop && cmd!=DebugSendBottom) return;
         const CardHit* hit=nullptr;
         for(const auto& h:cardHits) if(h.index==debugMenu.index) { hit=&h; break; }
         if(!hit) return;
         if(cmd==DebugLayerUp) { debugRaiseOne(hit->index); return; }
         if(cmd==DebugLayerDown) { debugLowerOne(hit->index); return; }
+        if(cmd==DebugBringTop) { debugBringToTop(hit->index); return; }
+        if(cmd==DebugSendBottom) { debugSendToBottom(hit->index); return; }
         if(cmd==DebugFlip && hit->visual.kind==CardKind::Poker && hit->visual.id<0) return;
         DebugOverride& ov=debugOverrides[hit->index];
         if(cmd==DebugFlip) {
@@ -549,10 +569,19 @@ struct App {
         }
     }
     void debugCancelDrag() {
+        bool touched=debugDrag.pressed || debugDrag.dragging;
+        if(debugDrag.dragging) {
+            auto ov=debugOverrides.find(debugDrag.index);
+            if(ov!=debugOverrides.end()) {
+                ov->second.dx=debugDrag.oldDx;
+                ov->second.dy=debugDrag.oldDy;
+            }
+        }
         debugDrag.pressed=false;
         debugDrag.dragging=false;
         debugDrag.index=-1;
         debugDrag.pendingCommand=None;
+        if(touched) invalidateStaticFrameCache();
     }
     bool debugPointerDown(int windowX,int windowY) {
         if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
@@ -574,10 +603,14 @@ struct App {
         if(ov!=debugOverrides.end()) { oldDx=ov->second.dx; oldDy=ov->second.dy; }
         debugDrag.baseCx=hit->pose.cx-oldDx;
         debugDrag.baseCy=hit->pose.cy-oldDy;
+        debugDrag.oldDx=oldDx;
+        debugDrag.oldDy=oldDy;
         debugDrag.grabX=lx-hit->pose.cx;
         debugDrag.grabY=ly-hit->pose.cy;
         debugDrag.startLX=lx;
         debugDrag.startLY=ly;
+        debugDrag.lastLX=lx;
+        debugDrag.lastLY=ly;
         debugDrag.index=hit->index;
         debugDrag.pendingCommand=locate(windowX,windowY);
         debugDrag.pressed=true;
@@ -588,11 +621,12 @@ struct App {
         if(!debugDrag.pressed) return false;
         const float s=scale>0?scale:1.f;
         float lx=(windowX-dx)/s,ly=(windowY-dy)/s;
+        debugDrag.lastLX=lx;
+        debugDrag.lastLY=ly;
         if(!debugDrag.dragging) {
             float ax=lx-debugDrag.startLX,ay=ly-debugDrag.startLY;
             if(ax*ax+ay*ay<25.f) return true;
             debugDrag.dragging=true;
-            debugBringToTop(debugDrag.index);
         }
         CardPose oldPose;
         CardKind movedKind=CardKind::Poker;
@@ -625,8 +659,23 @@ struct App {
         if(!debugDrag.pressed && !debugDrag.dragging) return;
         bool wasDragging=debugDrag.dragging;
         int cmd=debugDrag.pendingCommand;
+        if(wasDragging) {
+            // Drop insertion: put the dragged card directly on top of the
+            // topmost other card under the pointer. Dropping on empty table
+            // still lifts it to the very top.
+            int target=-1;
+            for(auto it=cardHits.rbegin();it!=cardHits.rend();++it) {
+                if(it->index==debugDrag.index) continue;
+                if(cardContains(it->pose,it->visual.kind,debugDrag.lastLX,debugDrag.lastLY)) {
+                    target=it->index;
+                    break;
+                }
+            }
+            debugInsertAbove(debugDrag.index,target);
+            // The drop commits the current pose: avoid reverting it in cancel.
+            debugDrag.dragging=false;
+        }
         debugCancelDrag();
-        if(wasDragging) invalidateStaticFrameCache();
         if(!wasDragging && cmd!=None) run(hwnd,cmd);
     }
     void openSelect(bool history) {
@@ -660,7 +709,8 @@ struct App {
             return;
         }
         if(cmd==DebugFlip || cmd==DebugRotateCW || cmd==DebugRotateCCW ||
-           cmd==DebugLayerUp || cmd==DebugLayerDown) { debugAction(hwnd,cmd); return; }
+           cmd==DebugLayerUp || cmd==DebugLayerDown ||
+           cmd==DebugBringTop || cmd==DebugSendBottom) { debugAction(hwnd,cmd); return; }
         if(cmd>=TarotFocus && cmd<=TarotFocus+2) {
             if(page==Page::Table) tarotFocus=cmd-TarotFocus;
             return;
@@ -895,9 +945,21 @@ protected:
         for(const auto& c:debugDraws)
             if(std::find(order.begin(),order.end(),c.index)==order.end()) order.push_back(c.index);
         a.debugOrder=order;
-        std::sort(debugDraws.begin(),debugDraws.end(),[&order](const DebugDraw& x,const DebugDraw& y){
-            return std::find(order.begin(),order.end(),x.index)-order.begin() <
-                   std::find(order.begin(),order.end(),y.index)-order.begin();
+        // While dragging, only the visual stack is temporarily lifted: the
+        // persisted debugOrder is untouched until drop, where the card is
+        // inserted next to the topmost card under the pointer.
+        std::vector<int> drawOrder=order;
+        if(a.debugDrag.dragging) {
+            auto it=std::find(drawOrder.begin(),drawOrder.end(),a.debugDrag.index);
+            if(it!=drawOrder.end() && it+1!=drawOrder.end()) {
+                int id=*it;
+                drawOrder.erase(it);
+                drawOrder.push_back(id);
+            }
+        }
+        std::sort(debugDraws.begin(),debugDraws.end(),[&drawOrder](const DebugDraw& x,const DebugDraw& y){
+            return std::find(drawOrder.begin(),drawOrder.end(),x.index)-drawOrder.begin() <
+                   std::find(drawOrder.begin(),drawOrder.end(),y.index)-drawOrder.begin();
         });
         for(const auto& c:debugDraws) {
             Paint::drawCard(c.visual,c.pose);
@@ -985,7 +1047,7 @@ protected:
     void debugPopup() {
         if(!a.debugMenu.open) return;
         a.targets.clear();
-        const float pw=224,ph=250;
+        const float pw=224,ph=288;
         float px=std::max(8.f,std::min(1200.f-pw-8.f,a.debugMenu.x+10.f));
         float py=std::max(84.f,std::min(740.f-ph-8.f,a.debugMenu.y+10.f));
         rect({px,py+5,pw,ph},0x40000000,16);
@@ -995,7 +1057,8 @@ protected:
         left(px+50,py+27,L"卡牌调试",17,paper,true);
         line(px+16,py+46,px+pw-16,py+46,border);
         Box b1={px+14,py+54,pw-28,30},b2={px+14,py+92,pw-28,30},b3={px+14,py+130,pw-28,30},
-            b4={px+14,py+168,pw-28,30},b5={px+14,py+206,pw-28,30};
+            b4={px+14,py+168,pw-28,30},b5={px+14,py+206,pw-28,30},
+            b6={px+14,py+244,(pw-36)/2,30},b7={px+28+(pw-36)/2,py+244,(pw-36)/2,30};
         if(a.debugMenu.canFlip) button(b1,DebugFlip,L"Flip  翻牌",false,L"",15,10);
         else {
             rect({b1.x,b1.y+3,b1.w,b1.h},0x18000000,10);
@@ -1006,6 +1069,8 @@ protected:
         button(b3,DebugRotateCCW,L"逆时针旋转 90°",false,L"",15,10);
         button(b4,DebugLayerUp,L"上移一层",false,L"",15,10);
         button(b5,DebugLayerDown,L"下移一层",false,L"",15,10);
+        button(b6,DebugBringTop,L"置顶",false,L"",15,10);
+        button(b7,DebugSendBottom,L"置底",false,L"",15,10);
     }
 };
 class Scene : public Stage {
