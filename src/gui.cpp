@@ -1392,7 +1392,7 @@ class MenuScene : public Stage {
                a.speed.reduceMotion,L"",15,10);
         left(520,486,L"开启后牌直接显示最终状态；调试菜单仍可预览动画",14,dim);
         button({515,565,170,48},ResetSettings,L"恢复默认",false);
-        footer(L"更改立即生效并自动保存  ·  减少动态效果开启时滑条暂不可用");
+        footer(L"更改立即生效，松开或离开时保存  ·  减少动态效果开启时滑条暂不可用");
     }
     void picker() {
         button({1014,32,134,42},Back,L"主界面",false,L"\uE72B",15,10);
