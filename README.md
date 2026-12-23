@@ -35,7 +35,7 @@
 
 ## 补充材料
 
-[项目分工](docs/SOURCES.md) · [演讲 PPT](docs/Demo.pptx)
+[项目分工](docs/SOURCES.md) · [演讲 PPT](docs/Demo.pptx) · [牌堆与检索规则](docs/DECK.md)
 
 
 

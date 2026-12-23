@@ -1,6 +1,6 @@
 # 测试记录
 
-2026-12-23，Windows x64，MinGW-w64 g++ 16.1.0，C++11。在项目根目录执行 `.\test.bat`，返回码为 0。模型 16 项和界面 1 项检查均通过。脚本还会生成塔罗牌面预览并检查牌组大小、星星牌的元数据和编号边界。用例 10 在第二个进程中执行。
+2026-12-23，Windows x64，MinGW-w64 g++ 16.1.0，C++11。在项目根目录执行 `.\test.bat`，返回码为 0。模型 17 项和界面 1 项检查均通过。脚本还会生成塔罗牌面预览并检查牌组大小、星星牌的元数据和编号边界。用例 10 在第二个进程中执行。
 
 |编号|起始状态|输入|预期结果|实际结果|结论|
 |---|---|---|---|---|---|
@@ -38,4 +38,16 @@
 - 随后右键「下移一层」一次即得到 `[2,0,1]`，被拖牌直接落到目标牌下方；右键命中选中最上面的覆盖牌。
 - 右键「置顶」把选中的 0 号牌移到末尾，`cardHits.back()` 为其命中；右键「置底」把它移到开头，`cardHits.front()` 为其命中。
 - 松到空白桌面时被拖牌移至末尾（`[1,2,0]`）；`Esc`/取消路径调用同一取消逻辑，卡牌位置恢复、`debugOrder` 保持原样。
-- `build.bat`、`test.bat` 通过（模型 16 项 + 界面 1 项）；调试菜单加入置顶/置底后布局正常（`build/debug-menu.png`）。
+- `build.bat`、`test.bat` 通过；调试菜单加入置顶/置底后布局正常（`build/debug-menu.png`）。
+
+### Issue #5 验证（牌堆原语与可选规则）
+
+- `tests/check.cpp` 新增第 18 项（`Deck draw/shuffle/peek/find/snapshots/flip and optional search rules`）：
+  - `Deck<PokerCard>`：`peek/top`、`find` 不改变顺序且返回顶部起首个匹配位置、`takeAt/takeFirst` 正确移除、`putOnTop/putOnBottom`、越界抛出、`unorderedSnapshot` 不依赖牌序、`orderedSnapshot` 顶部优先、`flip/faceUp` 不改牌序；
+  - 确定性：同种子两个牌堆构造后及重复 `shuffle()` 后顺序一致，再次洗牌改变顺序；`draw()` 序列可复现；空牌堆 `draw()` 抛出；
+  - `DeckRuleOptions` 默认全部关闭：`visibleDeckCards` 为空、`searchDeck` 返回 `NotAllowed` 且不查看/不改动牌堆；
+  - 仅开启 `allowUnorderedView` 可看到无序内容但检索仍被拒绝；`allowOrderedView` 才返回顺序视图；
+  - 开启检索：找到时取走目标牌并默认洗剩余牌、返回 `Found`；同种子两个牌堆检索结果/日志/洗牌后顺序相同；关闭 `shuffleAfterSearch` 时剩余顺序不变；
+  - 未找到：不取牌；`consumeActionOnMiss` / `shuffleOnSearchMiss` 的开关分支分别验证（消耗行动+洗牌 与 不消耗+不洗牌）；
+  - `Deck<TarotCard>` 同样可用；现有三款游戏的默认种子发牌/战绩用例全部保持通过（默认规则与牌序不变）。
+- `build.bat`、`test.bat` 通过（模型 17 项 + 界面 1 项）。API 与规则说明见新增的 `docs/DECK.md`。
