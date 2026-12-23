@@ -459,6 +459,50 @@ int main() {
         assert(!c.animationActive() && !c.chromeFrameValid);
     }
     {
+        // A window-size change must drop old-size caches and pending patches so
+        // the next paint rebuilds the entire client area for the new size.
+        App rz;
+        rz.work=Workshop(42);
+        rz.work.select(0);
+        rz.page=Page::Table;
+        rz.invalidateChromeCache();
+        rz.backBuffer.reset(new Bitmap(1200,740,PixelFormat32bppPARGB));
+        rz.backBufferW=1200; rz.backBufferH=740;
+        rz.hoverPatchPending=true; rz.staticFrameHot=Save;
+        Bitmap rz1(1200,740,PixelFormat32bppPARGB);
+        Graphics rzg1(&rz1);
+        assert(rz.renderCached(rzg1,1200,740));
+        assert(rz.staticFrameValid && rz.worldTableW==1200 && rz.worldTableH==740);
+        rz.handleResize();
+        assert(!rz.staticFrameValid && !rz.chromeFrameValid);
+        assert(rz.staticFrame==nullptr && rz.chromeFrame==nullptr && rz.backBuffer==nullptr);
+        assert(rz.backBufferW==0 && rz.backBufferH==0 && rz.staticFrameW==0 && rz.staticFrameH==0);
+        assert(!rz.hoverPatchPending && !rz.dragPatchPending && !rz.settingsDealPatch && !rz.settingsFlipPatch);
+        assert(rz.cardHits.empty() && rz.targets.empty() && rz.staticFrameHot==None);
+        assert(rz.worldTableW==1200 && rz.worldTableH==740);
+        Bitmap rz2(1600,900,PixelFormat32bppPARGB);
+        Graphics rzg2(&rz2);
+        assert(rz.renderCached(rzg2,1600,900));
+        assert(rz.staticFrameValid && rz.staticFrameW==1600 && rz.staticFrameH==900);
+        assert(rz.worldTableW==1600 && rz.worldTableH==900);
+        assert(rz.renderCached(rzg1,1200,740));
+        assert(rz.staticFrameValid && rz.staticFrameW==1200 && rz.staticFrameH==740);
+        assert(rz.worldTableW==1200 && rz.worldTableH==740);
+        rz.openFrameLog(L"frame-test.csv");
+        rz.writeFrameLog(1000.0,16.7,2.0,1.5,0.4,12.0,0.2,16.8,1200,740);
+        rz.closeFrameLog();
+        FILE* fr=_wfopen(L"frame-test.csv",L"rb");
+        assert(fr!=nullptr);
+        char logBuf[512]={};
+        size_t got=std::fread(logBuf,1,sizeof(logBuf)-1,fr);
+        std::fclose(fr);
+        assert(got>0);
+        std::string logText(logBuf,got);
+        assert(logText.find("frame,qpc_ms,tick_dt_ms,update_ms,paint_ms,present_ms,flush_ms")!=std::string::npos);
+        assert(logText.find("\n1,1000.000,16.700,2.000,1.500,0.400,12.000,0.200,16.800,1200,740")!=std::string::npos);
+        _wremove(L"frame-test.csv");
+    }
+    {
         // Hover changes are patched only in the old/new target regions.
         App h;
         h.work=Workshop(42);

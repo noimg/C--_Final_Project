@@ -151,6 +151,54 @@ struct App {
     Box dragPatchBox={0,0,0,0};
     bool patchActive=false;
     std::vector<Box> patchBoxes;
+    bool frameLogging=false;
+    double lastPaintMs=0,lastPresentMs=0;
+    FILE* frameLog=nullptr;
+    unsigned long long frameLogIndex=0;
+    double lastPresentedMs=0;
+    void closeFrameLog() {
+        if(frameLog) { std::fclose(frameLog); frameLog=nullptr; }
+    }
+    void openFrameLog(const Text& path) {
+        closeFrameLog();
+        if(path.empty() || !(frameLog=_wfopen(path.c_str(),L"wb"))) return;
+        std::fprintf(frameLog,"frame,qpc_ms,tick_dt_ms,update_ms,paint_ms,present_ms,flush_ms,deadline_late_ms,presented_gap_ms,client_w,client_h\n");
+        std::fflush(frameLog);
+        frameLogIndex=0;
+        lastPresentedMs=0;
+    }
+    void writeFrameLog(double now,double tickDt,double updateMs,double paintMs,double presentMs,double flushMs,
+                       double lateMs,double gapMs,int w,int h) {
+        if(!frameLog) return;
+        std::fprintf(frameLog,"%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d\n",
+                     ++frameLogIndex,now,tickDt,updateMs,paintMs,presentMs,flushMs,lateMs,gapMs,w,h);
+        std::fflush(frameLog);
+    }
+    void handleResize() {
+        // A new client size makes every old-size cached frame invalid. Drop the
+        // static/chrome/back-buffer bitmaps and any pending partial patches so
+        // the next paint rebuilds a complete frame from scratch.
+        staticFrameValid=false;
+        chromeFrameValid=false;
+        clearPatchPending();
+        staticFrame.reset();
+        chromeFrame.reset();
+        backBuffer.reset();
+        staticFrameW=staticFrameH=0;
+        chromeFrameW=chromeFrameH=0;
+        backBufferW=backBufferH=0;
+        staticTargets.clear();
+        chromeTargets.clear();
+        staticHits.clear();
+        chromeCards.clear();
+        capturedCards.clear();
+        cardHits.clear();
+        targets.clear();
+        hot=None;
+        staticFrameHot=None;
+        patchActive=false;
+        patchBoxes.clear();
+    }
     void clearPatchPending() {
         hoverPatchPending=false;
         settingsDealPatch=false;
@@ -1750,12 +1798,19 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         info->ptMinTrackSize={840,560};
         return 0;
     }
+    case WM_SIZE:
+        if(app && wp!=SIZE_MINIMIZED) {
+            a.handleResize();
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
+        return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc=BeginPaint(hwnd,&ps);
         RECT r;
         GetClientRect(hwnd,&r);
+        double paintStart=monotonicMs();
         if(r.right && r.bottom) {
             if(!a.backBuffer || a.backBufferW!=r.right || a.backBufferH!=r.bottom) {
                 a.backBuffer.reset(new Bitmap(r.right,r.bottom,PixelFormat32bppPARGB));
@@ -1766,9 +1821,27 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 Graphics graphics(a.backBuffer.get());
                 a.renderCached(graphics,r.right,r.bottom);
             }
-            Graphics target(dc);
-            target.DrawImage(a.backBuffer.get(),0,0);
+            a.lastPaintMs=monotonicMs()-paintStart;
+            double presentStart=monotonicMs();
+            // Blit the opaque 32bpp back buffer with GDI. Drawing the whole
+            // bitmap through Graphics(dc).DrawImage costs ~25 ms per frame on
+            // Windows 11 at 1522x938; a direct DIB blit is typically ~1 ms.
+            BitmapData bits={};
+            Rect area(0,0,r.right,r.bottom);
+            if(a.backBuffer->LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&bits)==Ok) {
+                BITMAPINFO bmi={};
+                bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth=r.right;
+                bmi.bmiHeader.biHeight=-r.bottom;
+                bmi.bmiHeader.biPlanes=1;
+                bmi.bmiHeader.biBitCount=32;
+                bmi.bmiHeader.biCompression=BI_RGB;
+                SetDIBitsToDevice(dc,0,0,r.right,r.bottom,0,0,0,r.bottom,bits.Scan0,&bmi,DIB_RGB_COLORS);
+                a.backBuffer->UnlockBits(&bits);
+            }
+            a.lastPresentMs=monotonicMs()-presentStart;
         }
+        else a.lastPresentMs=0;
         EndPaint(hwnd,&ps);
         return 0;
     }
@@ -1874,9 +1947,25 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
-static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
+static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false,bool frameLogging=false) {
     App state;
     state.debugMode=debug;
+    {
+        wchar_t logPath[1024]={};
+        DWORD len=GetEnvironmentVariableW(L"CARDWORKSHOP_FRAMELOG",logPath,1024);
+        if(len==0 || len>=1024) {
+            if(frameLogging) {
+                wchar_t exePath[MAX_PATH]={};
+                GetModuleFileNameW(nullptr,exePath,MAX_PATH);
+                Text exe(exePath);
+                Text dir=exe.substr(0,exe.find_last_of(L"\\/")+1);
+                Text path=dir+L"frame_log.csv";
+                logPath[0]=0;
+                wcsncpy(logPath,path.c_str(),1023);
+            } else logPath[0]=0;
+        }
+        if(logPath[0]) state.openFrameLog(Text(logPath));
+    }
     if(demo) {
         state.work=Workshop(42);
         state.work.select(0);
@@ -1939,6 +2028,7 @@ static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
     };
     const double frameInterval=1000.0/60.0;
     double nextFrame=monotonicMs();
+    double prevLoopTick=0;
     bool paused=false,running=true;
     MSG msg={};
     while(running) {
@@ -1972,17 +2062,34 @@ static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
             waitForFrame(nextFrame);
             continue;
         }
+        double deadlineLate=now-nextFrame;
+        double tickDt=prevLoopTick>0 ? now-prevLoopTick : 0;
+        prevLoopTick=now;
         state.tickAnimations(now);
+        double updateStart=monotonicMs();
         InvalidateRect(hwnd,nullptr,FALSE);
         UpdateWindow(hwnd);
+        double updateEnd=monotonicMs();
+        double flushStart=monotonicMs();
         if(dwmFlush && dwmReady && state.animationActive()) {
             if(FAILED(dwmFlush())) dwmReady=false;
         }
+        double flushEnd=monotonicMs();
+        // When DWM composition is available, DwmFlush returns at the next
+        // composition/vblank, so the flush-end timestamp is the closest
+        // user-space approximation of when the frame actually becomes visible.
+        double gap=state.lastPresentedMs>0 ? flushEnd-state.lastPresentedMs : 0;
+        state.lastPresentedMs=flushEnd;
+        RECT cr;
+        GetClientRect(hwnd,&cr);
+        state.writeFrameLog(now,tickDt,updateEnd-updateStart,state.lastPaintMs,state.lastPresentMs,
+                            flushEnd-flushStart,deadlineLate,gap,cr.right,cr.bottom);
         double after=monotonicMs();
         nextFrame+=frameInterval;
         if(nextFrame<after) nextFrame=after;
     }
     state.flushSettings();
+    state.closeFrameLog();
     if(frameWait) CloseHandle(frameWait);
     if(dwmLib) FreeLibrary(dwmLib);
     app=nullptr;
@@ -1997,7 +2104,8 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,PWSTR args,int show) {
     ui::Text command(args);
     bool demo=command.find(L"--demo")!=ui::Text::npos;
     bool debug=command.find(L"--debug")!=ui::Text::npos;
-    int result=ui::launch(h,show,demo,debug);
+    bool frameLogging=command.find(L"--frame-log")!=ui::Text::npos;
+    int result=ui::launch(h,show,demo,debug,frameLogging);
     Gdiplus::GdiplusShutdown(token);
     return result;
 }
