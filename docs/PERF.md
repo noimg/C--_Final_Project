@@ -139,3 +139,13 @@ tarot3-debug-drag,1920,1080,12,8.468,8.418,10.098,6.791,11.095
 - 说明：该工具运行在不同时刻的绝对值会有波动（例如同一场景的缓存命中静态帧本次约 0.4–1.6 ms，前一轮约 1–3 ms），上表保留同环境/同代码路径下的可重复趋势和量级；“未做局部刷新”两列来自 perf-cache 阶段 `*-change` 测量，后者运行期间系统负载偏高，因此不要把这些数字当成严格 A/B 硬件计时。
 - 局部刷新后的所有变化场景均低于 16.7 ms 单帧预算；全屏/大范围变化（多数牌发牌、翻牌动画、弹窗）仍使用整帧缓存合成或直接整帧重建。
 - 像素相等测试：主界面悬停进入/离开、设置滑块改档的补丁帧与重新整帧绘制结果逐像素相等；调试拖拽期间脏区仅覆盖拖拽牌旧/新边界，松开后整帧重建结果与再次整帧绘制一致。`test.bat` 全部通过。
+
+#### 3. 稳定帧节奏与延后设置写盘（perf-pacing）
+
+- 移除了动画专用的 `SetTimer(hwnd, 2, 16)` / `WM_TIMER(2)` 驱动。动画时间戳改为 `QueryPerformanceCounter` 的毫秒时间，`App::tickAnimations(now)` 按真实经过时间推进 `CardMotion`/`DealMotion`；保留 `advanceMotion(ms)`、`advanceDeal(ms)` 作为确定性测试入口。
+- `launch` 使用消息/帧循环：没有动画时 `WaitMessage()` 不空转；有动画时以高精度可等待定时器（`CreateWaitableTimerExW(..., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, ...)`）和 `MsgWaitForMultipleObjects` 等待下一帧目标（约 60 Hz）；如系统桌面合成可用，呈现后调用动态加载的 `DwmFlush()` 对齐下一次合成。`DwmFlush`/高精度定时器不可用时保留普通等待回退。
+- 当窗口隐藏或最小化时暂停动画推进并 `WaitMessage()`；恢复可见时把每个活动动画的 `lastTick` 重同步到当前时间，避免暂停期间积累的时间差造成跳帧，暂停不改变动画剩余时长。无活动动画时不会循环呈现。
+- 渲染后若动画在本次 tick 中结束，立即失效 UI/静态缓存，下一次呈现绘制最终状态（含按钮解锁/结果文字）。
+- `settings.cfg` 延迟保存：拖动发牌/翻牌滑块只更新内存设置和局部画面，`settingsSavePending=true`；`settingsPointerUp()`、离开设置页（Back）或 `launch` 退出前 `flushSettings()` 写入；减少动态效果开关仍立即保存并覆盖当前全套设置。
+- 新增断言：`tickAnimations` 按真实毫秒推进、`resyncAnimationClock` 后不累计暂停时间、动画结束失效缓存；滑块拖动中 `settings.cfg` 不存在/不变化，松开后才落盘并能被新 `App` 读回。真实窗口冒烟（显示窗口，设置牌桌并触发 StartDeal）：2.5 s 后 `animationActive()==0`、`dealMotion.elapsed==1030.0`（21 点标准总时长），`launch` 返回 0，消息循环正常退出。
+- 帧节奏说明：`perf.bat` 是无窗口的性能微基准，不含消息循环与 DWM；上表测得的“每帧绘制成本”决定预算（当前热帧均低于 16.7 ms），但真实合成器帧间隔无法由 `perf.bat` 直接证明。已通过真实窗口冒烟验证动画能按真实时间完成且退出不挂起；如需精确展示刷新间隔分布，可另做带日志的窗口级采集，当前记录不虚报该数据。

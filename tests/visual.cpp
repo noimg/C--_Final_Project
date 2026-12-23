@@ -448,6 +448,15 @@ int main() {
         Graphics g5(&b5);
         assert(c.renderCached(g5,1200,740));
         assert(c.chromeFrameValid && c.chromeCards.size()==animCards && c.targets.size()==animTargets);
+        double t0=c.dealMotion.lastTick;
+        float before=c.dealMotion.elapsed;
+        c.tickAnimations(t0+10.0);
+        assert(c.dealMotion.elapsed>before+5.f && c.dealMotion.elapsed<before+15.f);
+        c.resyncAnimationClock(t0+1000.0);
+        c.tickAnimations(t0+1010.0);
+        assert(c.dealMotion.active && c.dealMotion.elapsed<before+25.f);
+        c.tickAnimations(t0+1010.0+100000.0);
+        assert(!c.animationActive() && !c.chromeFrameValid);
     }
     {
         // Hover changes are patched only in the old/new target regions.
@@ -567,8 +576,12 @@ int main() {
         assert(s.speed.deal==0);
         s.settingsPointerMove(int(s.dx+700*s.scale),dealY);
         assert(s.speed.deal==2);
+        assert(s.settingsSavePending);
+        assert(GetFileAttributesW(L"settings.cfg")==INVALID_FILE_ATTRIBUTES);
         s.settingsPointerUp();
         assert(s.settingsDrag==0);
+        assert(!s.settingsSavePending);
+        assert(GetFileAttributesW(L"settings.cfg")!=INVALID_FILE_ATTRIBUTES);
 
         int flipY=int(s.dy+352*s.scale);
         assert(s.settingsPointerDown(int(s.dx+520*s.scale),flipY));
@@ -625,6 +638,7 @@ int main() {
         s.setReduceMotion(false);
         s.setDealSpeedIndex(2);
         s.setFlipSpeedIndex(2);
+        s.flushSettings();
         App restored;
         assert(restored.speed.deal==2 && restored.speed.flip==2 && !restored.speed.reduceMotion);
         _wremove(L"settings.cfg");

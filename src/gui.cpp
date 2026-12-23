@@ -11,6 +11,12 @@ struct CardSpeedSettings {
 };
 static const float kDealSpeedScale[5]={0.80f,0.90f,1.00f,1.10f,1.25f};
 static const int kFlipSpeedMs[5]={350,425,500,575,650};
+static double monotonicMs() {
+    LARGE_INTEGER f,t;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return double(t.QuadPart)*1000.0/double(f.QuadPart);
+}
 enum Cmd {
     None=-1,Save=100,Load,Help,Deal,Close,Confirm,Home,Back,
     OpenPlay,OpenHistory,OpenExit,Tab=200,PickGame=300,DebugFlip=400,DebugRotateCW,DebugRotateCCW,
@@ -30,7 +36,7 @@ struct CardMotion {
     bool fromFace=false,toFace=false;
     float fromAngle=0,toAngle=0;
     float elapsed=0,duration=1;
-    unsigned long long lastTick=0;
+    double lastTick=0;
 };
 struct DealMotion {
     bool active=false;
@@ -39,7 +45,7 @@ struct DealMotion {
     int count=0;
     int revealThrough=-1;
     float fromX=100,fromY=337,fromScale=.86f,fromRotation=-4.f;
-    unsigned long long lastTick=0;
+    double lastTick=0;
 };
 struct DebugMenuState { bool open=false; int index=-1; float x=0,y=0; bool canFlip=false; };
 struct DebugDrag {
@@ -108,6 +114,7 @@ struct App {
     Text file,toast;
     CardSpeedSettings speed;
     Text settingsPath;
+    bool settingsSavePending=false;
     int settingsDrag=0;
     int hot=None,dialog=None,scroll=0;
     int tarotFocus=-1;
@@ -230,6 +237,7 @@ struct App {
     }
     void loadSettings() {
         speed=CardSpeedSettings();
+        settingsSavePending=false;
         if(settingsPath.empty()) return;
         FILE* in=_wfopen(settingsPath.c_str(),L"rb");
         if(!in) return;
@@ -261,16 +269,22 @@ struct App {
         if(!out) return false;
         bool ok=std::fwrite(data.data(),1,data.size(),out)==data.size();
         ok=std::fclose(out)==0 && ok;
-        if(ok && MoveFileExW(tmp.c_str(),settingsPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return true;
+        if(ok && MoveFileExW(tmp.c_str(),settingsPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+            settingsSavePending=false;
+            return true;
+        }
         _wremove(tmp.c_str());
         return false;
+    }
+    void flushSettings() {
+        if(settingsSavePending) saveSettings();
     }
     void setDealSpeedIndex(int index) {
         index=std::max(0,std::min(4,index));
         if(speed.deal!=index) {
             speed.deal=index;
             noteSettingChanged(true);
-            saveSettings();
+            settingsSavePending=true;
         }
     }
     void setFlipSpeedIndex(int index) {
@@ -278,12 +292,13 @@ struct App {
         if(speed.flip!=index) {
             speed.flip=index;
             noteSettingChanged(false);
-            saveSettings();
+            settingsSavePending=true;
         }
     }
     void setReduceMotion(bool on) {
         speed.reduceMotion=on;
         invalidateChromeCache();
+        settingsSavePending=true;
         saveSettings();
     }
     float dealSpeedFactor() const { return kDealSpeedScale[std::max(0,std::min(4,speed.deal))]; }
@@ -322,7 +337,10 @@ struct App {
             if(index!=speed.flip) setFlipSpeedIndex(index);
         }
     }
-    void settingsPointerUp() { settingsDrag=0; }
+    void settingsPointerUp() {
+        settingsDrag=0;
+        flushSettings();
+    }
     int locate(int x,int y) const {
         for(auto it=targets.rbegin();it!=targets.rend();++it)
             if(it->box.hit((x-dx)/scale,(y-dy)/scale)) return it->cmd;
@@ -342,9 +360,9 @@ struct App {
             invalidateChromeCache();
         }
     }
-    void tickMotion(unsigned long long now) {
+    void tickMotion(double now) {
         if(!motion.active) return;
-        unsigned long long dt=now>=motion.lastTick?now-motion.lastTick:0;
+        double dt=now>=motion.lastTick?now-motion.lastTick:0.0;
         motion.lastTick=now;
         advanceMotion(float(dt));
     }
@@ -361,11 +379,21 @@ struct App {
             dealMotion.active=false;
         }
     }
-    void tickDeal(unsigned long long now) {
+    void tickDeal(double now) {
         if(!dealMotion.active) return;
-        unsigned long long dt=now>=dealMotion.lastTick?now-dealMotion.lastTick:0;
+        double dt=now>=dealMotion.lastTick?now-dealMotion.lastTick:0.0;
         dealMotion.lastTick=now;
         advanceDeal(float(dt));
+    }
+    bool animationActive() const { return motion.active || dealMotion.active; }
+    void resyncAnimationClock(double now) {
+        if(motion.active) motion.lastTick=now;
+        if(dealMotion.active) dealMotion.lastTick=now;
+    }
+    void tickAnimations(double now) {
+        if(motion.active) tickMotion(now);
+        if(dealMotion.active) tickDeal(now);
+        if(!animationActive()) invalidateChromeCache();
     }
     void startDeal(HWND hwnd,float fromX,float fromY,int count,float stagger,
                    float duration=340.f,int revealThrough=-1,float flipDuration=500.f,
@@ -386,8 +414,8 @@ struct App {
         dealMotion.fromY=fromY;
         dealMotion.fromScale=fromScale;
         dealMotion.fromRotation=fromRotation;
-        dealMotion.lastTick=GetTickCount64();
-        if(hwnd) SetTimer(hwnd,2,16,nullptr);
+        (void)hwnd;
+        dealMotion.lastTick=monotonicMs();
     }
     bool debugRightClick(int windowX,int windowY) {
         if(!debugMode || page!=Page::Table || dialog!=None || motion.active || dealMotion.active ||
@@ -435,6 +463,7 @@ struct App {
         debugOrder.push_back(index);
     }
     void debugAction(HWND hwnd,int cmd) {
+        (void)hwnd;
         debugMenu.open=false;
         if(!debugMode || motion.active || dealMotion.active) return;
         if(cmd!=DebugFlip && cmd!=DebugRotateCW && cmd!=DebugRotateCCW &&
@@ -455,7 +484,7 @@ struct App {
             motion.toFace=!from;
             motion.elapsed=0;
             motion.duration=float(flipSpeedMs());
-            motion.lastTick=GetTickCount64();
+            motion.lastTick=monotonicMs();
             motion.active=true;
         } else {
             float turn=cmd==DebugRotateCW?90.f:-90.f;
@@ -467,10 +496,9 @@ struct App {
             motion.toAngle=from+turn;
             motion.elapsed=0;
             motion.duration=260.f;
-            motion.lastTick=GetTickCount64();
+            motion.lastTick=monotonicMs();
             motion.active=true;
         }
-        if(hwnd) SetTimer(hwnd,2,16,nullptr);
     }
     void debugCancelDrag() {
         debugDrag.pressed=false;
@@ -596,11 +624,9 @@ struct App {
         }
         if(motion.active) {
             motion.active=false;
-            if(hwnd) KillTimer(hwnd,2);
         }
         if(dealMotion.active) {
             dealMotion.active=false;
-            if(hwnd) KillTimer(hwnd,2);
         }
         toast.clear();
         hot=None;
@@ -632,6 +658,7 @@ struct App {
         }
         if(page==Page::Settings) {
             if(cmd==Back) {
+                flushSettings();
                 page=Page::Main;
                 dialog=None;
                 scroll=0;
@@ -730,8 +757,7 @@ struct App {
                     motion.toFace=true;
                     motion.elapsed=0;
                     motion.duration=float(flipSpeedMs());
-                    motion.lastTick=GetTickCount64();
-                    if(hwnd) SetTimer(hwnd,2,16,nullptr);
+                    motion.lastTick=monotonicMs();
                 }
             }
         }
@@ -1836,15 +1862,6 @@ static LRESULT CALLBACK window(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
-        if(wp==2) {
-            bool alive=false;
-            if(a.motion.active) { a.tickMotion(GetTickCount64()); alive = alive || a.motion.active; }
-            if(a.dealMotion.active) { a.tickDeal(GetTickCount64()); alive = alive || a.dealMotion.active; }
-            if(!alive) a.invalidateChromeCache();
-            if(!alive) KillTimer(hwnd,2);
-            InvalidateRect(hwnd,nullptr,FALSE);
-            return 0;
-        }
         if(wp==1) {
             KillTimer(hwnd,1);
             a.toast.clear();
@@ -1890,11 +1907,85 @@ static int launch(HINSTANCE h,int show,bool demo=false,bool debug=false) {
         (area.left+area.right-w)/2,(area.top+area.bottom-hgt)/2,w,hgt,nullptr,nullptr,h,nullptr);
     if(!hwnd) return 1;
     ShowWindow(hwnd,show);
-    MSG msg={};
-    while(GetMessageW(&msg,nullptr,0,0)>0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    // Animation is driven by the real elapsed time and a steady 60 Hz target.
+    // When DWM composition is available, DwmFlush aligns presentation to the
+    // compositor; otherwise a high-resolution waitable timer paces frames.
+    typedef HRESULT (WINAPI *DwmFlushProc)();
+    typedef HRESULT (WINAPI *DwmCompositionProc)(BOOL*);
+    HMODULE dwmLib=LoadLibraryW(L"dwmapi.dll");
+    DwmFlushProc dwmFlush=nullptr;
+    bool dwmReady=false;
+    if(dwmLib) {
+        dwmFlush=reinterpret_cast<DwmFlushProc>(reinterpret_cast<void*>(GetProcAddress(dwmLib,"DwmFlush")));
+        DwmCompositionProc composition=reinterpret_cast<DwmCompositionProc>(reinterpret_cast<void*>(GetProcAddress(dwmLib,"DwmIsCompositionEnabled")));
+        BOOL enabled=FALSE;
+        if(dwmFlush && composition && SUCCEEDED(composition(&enabled)) && enabled) dwmReady=true;
     }
+    const DWORD kHighResolutionTimer=0x00000002UL;
+    HANDLE frameWait=CreateWaitableTimerExW(nullptr,nullptr,kHighResolutionTimer,TIMER_ALL_ACCESS);
+    auto waitForFrame=[&](double targetMs) {
+        double remaining=targetMs-monotonicMs();
+        if(remaining<=0.25) return;
+        if(frameWait) {
+            LARGE_INTEGER due;
+            due.QuadPart=-LONGLONG(std::ceil(remaining*10000.0));
+            if(SetWaitableTimer(frameWait,&due,0,nullptr,nullptr,FALSE)) {
+                MsgWaitForMultipleObjects(1,&frameWait,FALSE,INFINITE,QS_ALLINPUT);
+                return;
+            }
+        }
+        DWORD ms=DWORD(std::max(1.0,std::ceil(remaining)));
+        MsgWaitForMultipleObjects(0,nullptr,FALSE,ms,QS_ALLINPUT);
+    };
+    const double frameInterval=1000.0/60.0;
+    double nextFrame=monotonicMs();
+    bool paused=false,running=true;
+    MSG msg={};
+    while(running) {
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+            if(msg.message==WM_QUIT) { running=false; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if(!running) break;
+        if(!state.animationActive()) {
+            paused=false;
+            WaitMessage();
+            continue;
+        }
+        bool visible=IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        if(!visible) {
+            if(!paused) {
+                paused=true;
+                state.resyncAnimationClock(monotonicMs());
+            }
+            WaitMessage();
+            continue;
+        }
+        double now=monotonicMs();
+        if(paused) {
+            paused=false;
+            state.resyncAnimationClock(now);
+            nextFrame=now;
+        }
+        if(now+0.25<nextFrame) {
+            waitForFrame(nextFrame);
+            continue;
+        }
+        state.tickAnimations(now);
+        InvalidateRect(hwnd,nullptr,FALSE);
+        UpdateWindow(hwnd);
+        if(dwmFlush && dwmReady && state.animationActive()) {
+            if(FAILED(dwmFlush())) dwmReady=false;
+        }
+        double after=monotonicMs();
+        nextFrame+=frameInterval;
+        if(nextFrame<after) nextFrame=after;
+    }
+    state.flushSettings();
+    if(frameWait) CloseHandle(frameWait);
+    if(dwmLib) FreeLibrary(dwmLib);
+    app=nullptr;
     return 0;
 }
 }
