@@ -1,6 +1,8 @@
 /build/
 /CardWorkshop.exe
 /workshop.sav*
+/settings.cfg
+/settings.cfg.tmp
 /CardWorkshop.zip
 
 # 个人贡献页由每位成员单独提交，不进入团队仓库
