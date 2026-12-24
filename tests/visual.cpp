@@ -629,6 +629,71 @@ int main() {
         assert(h.renderCached(hg5,1200,740));
         assert(sameBitmap(hb4,hb5));
 
+        // Overlapping dirty rectangles must form a true union, not an
+        // even-odd clipped hole.
+        App clipTest;
+        Bitmap clipLayer(400,400,PixelFormat32bppPARGB);
+        {
+            Graphics cg(&clipLayer);
+            SolidBrush black(Color(255,0,0,0));
+            cg.FillRectangle(&black,0,0,400,400);
+            clipTest.patchActive=true;
+            clipTest.patchBoxes={{50,50,100,100},{100,100,100,100}};
+            clipTest.applyPatchClip(cg);
+            SolidBrush white(Color(255,255,255,255));
+            cg.FillRectangle(&white,0,0,400,400);
+            clipTest.patchActive=false;
+            clipTest.patchBoxes.clear();
+        }
+        Color cp;
+        assert(clipLayer.GetPixel(40,40,&cp)==Ok && cp.GetR()==0);
+        assert(clipLayer.GetPixel(60,60,&cp)==Ok && cp.GetR()==255);
+        assert(clipLayer.GetPixel(120,120,&cp)==Ok && cp.GetR()==255);
+        assert(clipLayer.GetPixel(170,170,&cp)==Ok && cp.GetR()==255);
+        assert(clipLayer.GetPixel(260,260,&cp)==Ok && cp.GetR()==0);
+
+        // Moving the hover directly between adjacent hand cards produces two
+        // overlapping expanded target boxes. The patched frame must match a
+        // fresh full frame pixel for pixel in both directions.
+        App tr;
+        tr.work=Workshop(42);
+        tr.page=Page::Table;
+        assert(tr.work.select(1));
+        render(tr,L"trump-debug-hover-base.png");
+        click(tr,StartDeal);
+        finishDeal(tr);
+        render(tr,L"trump-debug-hover-base.png");
+        View tv=tr.work.active().game().view();
+        assert(tv.bottom.size()==8 && tv.canPlay.size()==8);
+        for(bool playable:tv.canPlay) assert(playable);
+        int cardA=tv.bottom[0], cardB=tv.bottom[1];
+        auto hasTarget=[&](int cmd) {
+            for(const auto& t:tr.staticTargets) if(t.cmd==cmd) return true;
+            return false;
+        };
+        assert(hasTarget(cardA) && hasTarget(cardB));
+        int oldTrumpHot=tr.hot;
+        tr.hot=cardA;
+        tr.hoverChanged(oldTrumpHot,cardA);
+        Bitmap pa(1200,740,PixelFormat32bppPARGB);
+        Graphics pga(&pa);
+        assert(tr.renderCached(pga,1200,740));
+        tr.invalidateChromeCache();
+        Bitmap fa(1200,740,PixelFormat32bppPARGB);
+        Graphics fga(&fa);
+        assert(tr.renderCached(fga,1200,740));
+        assert(sameBitmap(pa,fa));
+        tr.hot=cardB;
+        tr.hoverChanged(cardA,cardB);
+        Bitmap pb(1200,740,PixelFormat32bppPARGB);
+        Graphics pgb(&pb);
+        assert(tr.renderCached(pgb,1200,740));
+        tr.invalidateChromeCache();
+        Bitmap fb(1200,740,PixelFormat32bppPARGB);
+        Graphics fgb(&fb);
+        assert(tr.renderCached(fgb,1200,740));
+        assert(sameBitmap(pb,fb));
+
         // Settings slider changes only patch the track and current-value regions.
         App st;
         st.work=Workshop(42);

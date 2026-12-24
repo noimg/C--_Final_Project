@@ -213,8 +213,16 @@ struct App {
     bool patchStaticFrame();
     void applyPatchClip(Graphics& g) {
         if(!patchActive || patchBoxes.empty()) return;
-        GraphicsPath clip;
-        for(const auto& b:patchBoxes) clip.AddRectangle(RectF(b.x,b.y,b.w,b.h));
+        // Up to two adjacent hover targets contribute expanded boxes that may
+        // overlap. Build the clip as a true union: a default FillModeAlternate
+        // GraphicsPath turns the overlap into a hole and drops newly drawn
+        // gold borders/shadows there.
+        const Box& first=patchBoxes[0];
+        Region clip(RectF(first.x,first.y,first.w,first.h));
+        for(size_t i=1;i<patchBoxes.size();++i) {
+            const Box& b=patchBoxes[i];
+            clip.Union(RectF(b.x,b.y,b.w,b.h));
+        }
         g.SetClip(&clip,CombineModeReplace);
     }
     void hoverChanged(int oldHot,int newHot) {

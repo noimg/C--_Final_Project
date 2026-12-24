@@ -66,3 +66,12 @@
   - 21 点调试：暗牌初始 `cardHits` 为真实牌号且 `faceUp=false`；右键菜单 `canFlip=true`；执行 `DebugFlip` 动画后 `faceUp=true` 且牌号不变；再次 Flip 回到牌背；普通 `view().top[1]==-1`，`Session::encode()` 前后相同；
   - 王牌争夺调试：电脑 8 张暗牌全部可被识别为带真实牌号的背面；翻开其中一张后仅该张 `faceUp=true`，其余 7 张仍为背面，普通视图和编码不变；
   - 无真实牌号的装饰牌背仍显示不可翻；新增截图 `build/debug-hidden-blackjack-{before,flipped,menu}.png`、`build/debug-hidden-trump-{before,flipped,menu}.png` 等。
+
+### Issue #9 验证（重叠悬停目标与脏矩形并集）
+
+- 修复：`App::applyPatchClip()` 改用 `Region` 逐块 `Union` 脏矩形后再 `SetClip`，不再把重叠矩形加入默认 `FillModeAlternate` 的 `GraphicsPath` 而产生裁剪空洞。
+- `tests/visual.cpp` 新增：
+  - 直接构造两个重叠矩形（`{50,50,100,100}` 与 `{100,100,100,100}`），裁剪后绘制白色，断言矩形内部、重叠区为白、外部为黑，确认是真正的并集；
+  - 王牌争夺发牌后连续在两个相邻可选手牌之间切换悬停焦点，第一步 `A`、第二步 `A→B` 的补丁帧分别与随后清缓存整帧绘制的画面逐像素相等（`sameBitmap`）；
+  - 原有主界面悬停进入/离开、设置滑块、调试拖拽逐像素断言继续通过。
+- `build.bat` 构建成功；`test.bat` 通过（模型 18 项 + 界面 1 项），模型用例 19 与界面用例 12 均通过。
